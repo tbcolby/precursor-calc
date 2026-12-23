@@ -51,6 +51,28 @@ impl Page {
     fn most(&self) -> usize { self.parts.iter().map(|p| 3 + p.1.chars().count() / 25).sum() }
 }
 
+/// Answers as points: across is the plain part, up is the part with the i.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plane {
+    pub points: Vec<crate::eval::Root>,
+    pub at: usize,
+}
+
+impl Plane {
+    /// How far the view reaches from the middle.
+    pub fn reach(&self) -> f64 {
+        let far = self.points.iter().map(|p| p.re.abs().max(p.im.abs())).fold(0.0, f64::max);
+        if far > 0.0 { far * 1.25 } else { 1.0 }
+    }
+
+    /// The marked one: its size and angle.
+    pub fn about(&self) -> String {
+        let p = &self.points[self.at];
+        let short = |v: f64| Num::Real(v).short();
+        format!("size {}   angle {} degrees", short(p.re.hypot(p.im)), short(p.im.atan2(p.re).to_degrees()))
+    }
+}
+
 /// What fills the screen.
 #[derive(Clone, Debug)]
 pub enum View {
@@ -59,6 +81,8 @@ pub enum View {
     Bits(Bits),
     Page(Page),
     Sheet(Sheet),
+    /// Numbers with an i, as places on a plane.
+    Plane(Plane),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +214,17 @@ impl Calculator {
     /// The last answer for the big display, and a smaller line that adds to it.
     pub fn answer(&self) -> (String, String) {
         match &self.last {
-            Some(a @ Answer::Roots { note, .. }) => return (self.words(a), String::from(*note)),
+            Some(a @ Answer::Roots { roots, note, .. }) => {
+                let far = roots.iter().filter(|r| !r.is_real()).count();
+                let aside = if far == roots.len() {
+                    "No plain answers, only complex ones. F2 draws them".into()
+                } else if far > 0 {
+                    format!("and {far} complex: D shows them, F2 draws them")
+                } else {
+                    String::from(*note)
+                };
+                return (self.words(a), aside);
+            }
             Some(a @ Answer::Formula { .. }) => return (self.words(a), "D shows the steps".into()),
             Some(a @ (Answer::Words(_) | Answer::Function(_))) => return (self.words(a), String::new()),
             Some(Answer::InBase(v, b)) => return (v.text(*b), v.text(NumberBase::Decimal)),
@@ -236,7 +270,9 @@ impl Calculator {
             Answer::Together { solutions, .. } => solutions.first().map_or(String::new(), |s| Self::pairs(s)),
             Answer::InBase(v, b) => v.text(*b),
             Answer::Roots { name, roots, .. } => {
-                let all: Vec<&str> = roots.iter().map(|r| r.0.as_str()).collect();
+                // The plain ones, if there are any; D shows the rest.
+                let any = roots.iter().any(|r| r.is_real());
+                let all: Vec<&str> = roots.iter().filter(|r| r.is_real() || !any).map(|r| r.text.as_str()).collect();
                 format!("{name} = {}", all.join(", "))
             }
             Answer::Formula { node, .. } => node.text(),
@@ -424,6 +460,7 @@ impl Calculator {
             Key::Right if menu.next().is_some() => self.overlay = menu.next().map_or(Overlay::None, Overlay::Menu),
             Key::Left => {
                 self.overlay = Overlay::Menu(match menu {
+                    MenuId::Complex => MenuId::Grids,
                     MenuId::Grids => MenuId::Algebra,
                     MenuId::Algebra => MenuId::Trig,
                     MenuId::Trig => MenuId::Math,
@@ -740,6 +777,17 @@ impl Calculator {
     /// Draw what is typed, with the curves from before; with nothing typed, just those.
     fn draw_graph(&mut self) {
         let text = self.prepared();
+        if text.trim().is_empty() {
+            let points = match (&self.last, &self.names.ans.num) {
+                (Some(Answer::Roots { roots, .. }), _) if roots.iter().any(|r| !r.is_real()) => roots.clone(),
+                (_, n @ Num::Complex(_)) => alloc::vec![crate::eval::Root::from_pair(crate::complex::pair(n))],
+                _ => Vec::new(),
+            };
+            if !points.is_empty() {
+                self.view = View::Plane(Plane { points, at: 0 });
+                return;
+            }
+        }
         let mut lines = self.graphs.clone();
         if !text.trim().is_empty() {
             let line = String::from(text.trim());
@@ -770,7 +818,7 @@ impl Calculator {
         let whole = match &v {
             Num::Exact(r) => r.to_i64().or_else(|| r.top().to_u64().filter(|_| r.is_whole() && !r.is_negative()).map(|v| v as i64)),
             Num::Real(v) => Some(*v as i64).filter(|w| *w as f64 == *v),
-            Num::Grid(_) => None,
+            Num::Grid(_) | Num::Complex(_) => None,
         };
         match whole {
             Some(v) => self.view = View::Bits(Bits::new(v)),
@@ -808,9 +856,9 @@ impl Calculator {
             }
             Some(Answer::Roots { name, roots, note }) => {
                 title = "Answers".into();
-                for (text, v) in roots {
-                    let rounded = format_number(*v, NumberBase::Decimal);
-                    let more = if v.is_nan() || rounded == *text { String::new() } else { format!("about {rounded}") };
+                for r in roots {
+                    let (text, rounded) = (&r.text, crate::eval::Root::from_pair((r.re, r.im)).text);
+                    let more = if rounded == *text { String::new() } else { format!("about {rounded}") };
                     add("", format!("{name} = {text}"));
                     if !more.is_empty() {
                         add("", more);
@@ -872,6 +920,12 @@ impl Calculator {
                     b.key(c);
                 }
                 _ if close => self.view = View::Sums,
+                _ => {}
+            },
+            View::Plane(p) => match key {
+                Key::Right | Key::Down | Key::Enter => p.at = (p.at + 1) % p.points.len(),
+                Key::Left | Key::Up => p.at = (p.at + p.points.len() - 1) % p.points.len(),
+                Key::F(_) | Key::Backspace => self.view = View::Sums,
                 _ => {}
             },
             View::Sheet(s) => match key {
@@ -1045,6 +1099,14 @@ impl Calculator {
 /// The parts of a number's page.
 fn about(v: &Value, add: &mut dyn FnMut(&str, String)) {
     let n = v.shown_num();
+    if let Num::Complex(_) = &n {
+        add("The number", Value::from_num(n.clone()).fraction().unwrap_or(v.text(NumberBase::Decimal)));
+        let (x, y) = crate::complex::pair(&n);
+        add("How far from 0", format_number(x.hypot(y), NumberBase::Decimal));
+        add("Its angle", format!("{} degrees\n{} radians", format_number(y.atan2(x).to_degrees(), NumberBase::Decimal), format_number(y.atan2(x), NumberBase::Decimal)));
+        add("Mirrored", crate::complex::conj(&n).map(|c| Value::from_num(c).text(NumberBase::Decimal)).unwrap_or_default());
+        return;
+    }
     if let Num::Grid(g) = &n {
         add(&format!("{} by {}", g.rows, g.cols), g.lines());
         let mut none = Vec::new();

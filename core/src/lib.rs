@@ -17,6 +17,7 @@ pub mod big;
 pub mod bits;
 pub mod calculator;
 pub mod calculus;
+pub mod complex;
 pub mod eval;
 pub mod expr;
 pub mod format;

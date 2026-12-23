@@ -6,7 +6,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::big::Rat;
-use crate::eval::{Answer, Names, Num, Value};
+use crate::complex;
+use crate::eval::{Answer, Names, Num, Root, Value};
 use crate::expr::{Known, Node};
 use crate::format::format_decimal;
 use crate::functions::{AngleMode, CalcError, Func, Op};
@@ -528,58 +529,66 @@ pub fn integrate(f: &Quick, a: f64, b: f64) -> Result<f64, CalcError> {
 
 // ---- solving ----
 
-/// The numbers in front of 1, x, x^2… if that is all there is.
-pub fn polynomial(n: &Node, x: &str) -> Option<Vec<Rat>> {
+/// The numbers in front of 1, x, x^2 and so on, if that is all there is and they are exact.
+pub fn polynomial(n: &Node, x: &str) -> Option<Vec<Rat>> { coefficients(n, x)?.iter().map(|c| c.exact().cloned()).collect() }
+
+/// The same, whatever sort of numbers they are.
+pub fn coefficients(n: &Node, x: &str) -> Option<Vec<Num>> {
     const MOST: usize = 12;
-    let trim = |mut v: Vec<Rat>| {
-        while v.len() > 1 && v.last().is_some_and(Rat::is_zero) {
+    let zero = || Num::Exact(Rat::zero());
+    let one = || Num::Exact(Rat::one());
+    let trim = |mut v: Vec<Num>| {
+        while v.len() > 1 && v.last().is_some_and(|c| c.size() == 0.0) {
             v.pop();
         }
         v
     };
-    let times = |a: &[Rat], b: &[Rat]| {
+    let times = |a: &[Num], b: &[Num]| {
         if a.len() + b.len() - 1 > MOST + 1 {
             return None;
         }
-        let mut out = alloc::vec![Rat::zero(); a.len() + b.len() - 1];
+        let mut out = alloc::vec![zero(); a.len() + b.len() - 1];
         for (i, p) in a.iter().enumerate() {
             for (j, q) in b.iter().enumerate() {
-                out[i + j] = out[i + j].add(&p.mul(q)?)?;
+                out[i + j] = Num::op(Op::Add, &out[i + j], &Num::op(Op::Mul, p, q).ok()?).ok()?;
             }
         }
         Some(trim(out))
     };
     match n {
-        Node::Num(r) => Some(alloc::vec![r.clone()]),
-        Node::Name(m) if m == x => Some(alloc::vec![Rat::zero(), Rat::one()]),
-        Node::Neg(a) | Node::Fun(Func::Negate, a) => Some(polynomial(a, x)?.iter().map(Rat::neg).collect()),
-        Node::Fun(f @ (Func::Square | Func::Cube), a) => polynomial(&pow((**a).clone(), Node::num(if *f == Func::Square { 2 } else { 3 })), x),
-        Node::Fun(Func::Sqrt, a) => match &polynomial(a, x)?[..] {
-            [c] => Some(alloc::vec![c.sqrt()?]),
+        Node::Num(r) => Some(alloc::vec![Num::Exact(r.clone())]),
+        Node::Real(v) => Some(alloc::vec![Num::Real(*v)]),
+        Node::Name(m) if m == x => Some(alloc::vec![zero(), one()]),
+        Node::Name(m) if m == "i" => Some(alloc::vec![complex::make(zero(), one())]),
+        Node::Neg(a) | Node::Fun(Func::Negate, a) => coefficients(a, x)?.iter().map(|c| Num::op(Op::Sub, &zero(), c).ok()).collect(),
+        Node::Fun(f @ (Func::Square | Func::Cube), a) => coefficients(&pow((**a).clone(), Node::num(if *f == Func::Square { 2 } else { 3 })), x),
+        // A function of a plain number is a plain number. Angles are left to the search.
+        Node::Fun(f, a) if !n.has(x) && !n.has_angle() => match &coefficients(a, x)?[..] {
+            [c] => Some(alloc::vec![Num::func(*f, c, AngleMode::Radians).ok()?]),
             _ => None,
         },
         Node::Bin(op @ (Op::Add | Op::Sub), a, b) => {
-            let (a, b) = (polynomial(a, x)?, polynomial(b, x)?);
-            let at = |v: &[Rat], i: usize| v.get(i).cloned().unwrap_or(Rat::zero());
-            let sum = (0..a.len().max(b.len())).map(|i| if *op == Op::Add { at(&a, i).add(&at(&b, i)) } else { at(&a, i).sub(&at(&b, i)) });
+            let (a, b) = (coefficients(a, x)?, coefficients(b, x)?);
+            let at = |v: &[Num], i: usize| v.get(i).cloned().unwrap_or(zero());
+            let sum = (0..a.len().max(b.len())).map(|i| Num::op(*op, &at(&a, i), &at(&b, i)).ok());
             Some(trim(sum.collect::<Option<Vec<_>>>()?))
         }
-        Node::Bin(Op::Mul, a, b) => times(&polynomial(a, x)?, &polynomial(b, x)?),
-        Node::Bin(Op::Div, a, b) => match &polynomial(b, x)?[..] {
-            [d] if !d.is_zero() => polynomial(a, x)?.iter().map(|c| c.div(d)).collect(),
+        Node::Bin(Op::Mul, a, b) => times(&coefficients(a, x)?, &coefficients(b, x)?),
+        Node::Bin(Op::Div, a, b) => match &coefficients(b, x)?[..] {
+            [d] if d.size() != 0.0 => coefficients(a, x)?.iter().map(|c| Num::op(Op::Div, c, d).ok()).collect(),
             _ => None,
         },
         Node::Bin(Op::Pow, a, b) => {
-            let Node::Num(k) = simplify(b) else { return None };
-            let k = k.to_i64()?;
-            let base = polynomial(a, x)?;
-            if let ([c], true) = (&base[..], k < 0) {
-                return Some(alloc::vec![c.pow(k)?]);
+            let k = match &coefficients(b, x)?[..] {
+                [k] => k.clone(),
+                _ => return None,
+            };
+            let base = coefficients(a, x)?;
+            if let [c] = &base[..] {
+                return Some(alloc::vec![Num::op(Op::Pow, c, &k).ok()?]);
             }
-            if !(0..=MOST as i64).contains(&k) {
-                return if base.len() == 1 { Some(alloc::vec![base[0].pow(k)?]) } else { None };
-            }
-            let mut out = alloc::vec![Rat::one()];
+            let k = k.exact()?.to_i64().filter(|k| (0..=MOST as i64).contains(k))?;
+            let mut out = alloc::vec![one()];
             for _ in 0..k {
                 out = times(&out, &base)?;
             }
@@ -648,13 +657,13 @@ fn surd(p: &Rat, q: &Rat, r: u64, imaginary: bool) -> String {
 }
 
 /// Both answers to a quadratic, exactly.
-fn quadratic(p: &[Rat]) -> Option<(Vec<(String, f64)>, &'static str)> {
+fn quadratic(p: &[Rat]) -> Option<Vec<Root>> {
     let (c, b, a) = (&p[0], &p[1], &p[2]);
     let two_a = a.add(a)?;
     let disc = b.mul(b)?.sub(&a.mul(c)?.mul(&Rat::from(4))?)?;
     let mid = b.neg().div(&two_a)?;
     if disc.is_zero() {
-        return Some((alloc::vec![(mid.text(), mid.to_f64())], "Both answers are the same."));
+        return Some(alloc::vec![neat(&mid)]);
     }
     // sqrt(n/d) = sqrt(n*d)/d; take the squares out of n*d.
     let under = disc.top().mul(disc.bottom()).to_u64()?;
@@ -664,72 +673,78 @@ fn quadratic(p: &[Rat]) -> Option<(Vec<(String, f64)>, &'static str)> {
         left *= if k % 2 == 1 { q } else { 1 };
     }
     let part = Rat::new(false, crate::big::Nat::from(out), disc.bottom().clone())?.div(&two_a)?.abs();
-    if disc.is_negative() {
-        let both = [part.neg(), part].map(|q| (surd(&mid, &q, left, true), f64::NAN));
-        return Some((both.to_vec(), "No real answers. These are complex."));
-    }
+    let far = disc.is_negative();
     let both = [part.neg(), part].map(|q| {
-        if left == 1 {
-            let v = mid.add(&q).unwrap_or(Rat::zero());
-            (v.text(), v.to_f64())
-        } else {
-            (surd(&mid, &q, left, false), mid.to_f64() + q.to_f64() * (left as f64).sqrt())
+        if left == 1 && !far {
+            return neat(&mid.add(&q).unwrap_or(Rat::zero()));
         }
+        let away = q.to_f64() * (left as f64).sqrt();
+        let text = surd(&mid, &q, left, far);
+        if far { Root { text, re: mid.to_f64(), im: away } } else { Root { text, re: mid.to_f64() + away, im: 0.0 } }
     });
-    Some((both.to_vec(), ""))
+    Some(both.to_vec())
 }
 
-type Roots = (Vec<(String, f64)>, &'static str);
+fn neat(r: &Rat) -> Root { Root { text: r.text(), re: r.to_f64(), im: 0.0 } }
 
-/// Every root, when they can all be written down.
-fn exact_roots(mut p: Vec<Rat>) -> Result<Option<Roots>, CalcError> {
+impl Root {
+    pub fn is_real(&self) -> bool { self.im == 0.0 }
+
+    pub fn from_pair((re, im): (f64, f64)) -> Root {
+        let n = complex::make(Num::Real(re), Num::Real(im));
+        Root { text: Value::from_num(n).text(crate::functions::NumberBase::Decimal), re, im }
+    }
+}
+
+/// Every root of a polynomial: written down exactly if that can be done.
+fn poly_roots(p: &[Num]) -> Result<(Vec<Root>, &'static str), CalcError> {
     let mut roots = Vec::new();
-    // Take the neat answers out one at a time; what is left may be a quadratic.
-    while p.len() > 3 {
-        let Some(r) = neat_root(&p) else { return Ok(None) };
-        roots.push((r.text(), r.to_f64()));
-        let mut q = alloc::vec![Rat::zero(); p.len() - 1];
-        let mut carry = Rat::zero();
-        for i in (1..p.len()).rev() {
-            carry = p[i].add(&carry.mul(&r).ok_or(CalcError::Overflow)?).ok_or(CalcError::Overflow)?;
-            q[i - 1] = carry.clone();
+    if let Some(mut p) = p.iter().map(|c| c.exact().cloned()).collect::<Option<Vec<Rat>>>() {
+        let twice = "Some of them count twice.";
+        let whole = p.len() - 1;
+        // Take the neat answers out one at a time; what is left may be a quadratic.
+        while p.len() > 3 {
+            let Some(r) = neat_root(&p) else { break };
+            roots.push(neat(&r));
+            let mut q = alloc::vec![Rat::zero(); p.len() - 1];
+            let mut carry = Rat::zero();
+            for i in (1..p.len()).rev() {
+                carry = p[i].add(&carry.mul(&r).ok_or(CalcError::Overflow)?).ok_or(CalcError::Overflow)?;
+                q[i - 1] = carry.clone();
+            }
+            p = q;
         }
-        p = q;
+        let rest = match p.len() {
+            2 => p[0].neg().div(&p[1]).map(|r| alloc::vec![neat(&r)]),
+            3 => quadratic(&p),
+            _ => None,
+        };
+        if let Some(rest) = rest {
+            roots.extend(rest);
+            return Ok(tidy(roots, whole, "", twice));
+        }
+        let left: Vec<Num> = p.into_iter().map(Num::Exact).collect();
+        roots.extend(complex::all_roots(&left).ok_or(CalcError::Overflow)?.into_iter().map(Root::from_pair));
+        return Ok(tidy(roots, whole, "Rounded: these can't be written with roots of fractions.", twice));
     }
-    if p.len() == 2 {
-        return Ok(p[0].neg().div(&p[1]).map(|r| {
-            roots.push((r.text(), r.to_f64()));
-            (roots, "")
-        }));
-    }
-    let Some((more, note)) = quadratic(&p) else { return Ok(None) };
-    let real = !roots.is_empty();
-    roots.extend(more.into_iter().filter(|r| !real || !r.1.is_nan()));
-    Ok(Some((roots, if real { "" } else { note })))
+    roots.extend(complex::all_roots(p).ok_or(CalcError::Overflow)?.into_iter().map(Root::from_pair));
+    Ok(tidy(roots, 0, "Rounded.", "Rounded."))
+}
+
+/// Plain ones first, smallest first; each of them once.
+fn tidy(mut roots: Vec<Root>, whole: usize, note: &'static str, twice: &'static str) -> (Vec<Root>, &'static str) {
+    roots.sort_by(|a, b| b.is_real().cmp(&a.is_real()).then(a.re.total_cmp(&b.re)).then(a.im.total_cmp(&b.im)));
+    roots.dedup_by(|a, b| a.text == b.text);
+    let less = roots.len() < whole;
+    (roots, if less { twice } else { note })
 }
 
 /// The numbers a grid only stretches by, and the directions they go with.
 pub fn eigen(g: &Grid) -> Result<Answer, CalcError> {
-    let p = g.characteristic()?;
-    let exact: Option<Vec<Rat>> = p.iter().map(|c| c.exact().cloned()).collect();
-    let mut note = "Vectors are given where the number is a fraction.";
-    let roots = match exact.map(exact_roots).transpose()?.flatten() {
-        Some(r) => r.0,
-        None => {
-            let x = || Node::Name("x".into());
-            let node = p.iter().enumerate().fold(Node::num(0), |s, (i, c)| bin(Op::Add, s, mul(Node::from(c.clone()), pow(x(), Node::num(i as i64)))));
-            note = "Found by searching: real ones only.";
-            search(&Quick::new(&Names::default(), &node, "x", AngleMode::Radians)?).into_iter().map(|v| (format_decimal(v), v)).collect()
-        }
-    };
-    if roots.is_empty() {
-        return Err(CalcError::Domain("It has no real eigenvalues"));
-    }
+    let (roots, _) = poly_roots(&g.characteristic()?)?;
+    let note = "Vectors are given where the number is a fraction.";
     let mut out: Vec<Vec<(String, String)>> = Vec::new();
-    for (text, _) in roots {
-        if out.iter().any(|o| o[0].1 == text) {
-            continue;
-        }
+    for Root { text, .. } in roots {
         let mut one = alloc::vec![("value".into(), text.clone())];
         if let Some(k) = fraction(&text) {
             let less = Num::op(Op::Mul, &Num::Grid(Box::new(Grid::identity(g.rows))), &Num::Exact(k))?;
@@ -917,18 +932,13 @@ pub fn solve(names: &Names, a: &Node, b: &Node, x: &str) -> Result<Answer, CalcE
         return Err(CalcError::Say(format!("{x} already has a value")));
     }
     let node = expand(names, &bin(Op::Sub, a.clone(), b.clone()), x, 0)?;
-    let done = |mut roots: Vec<(String, f64)>, note| {
-        roots.sort_by(|p, q| p.1.total_cmp(&q.1));
-        roots.dedup_by(|p, q| p.0 == q.0);
-        Ok(Answer::Roots { name: x.into(), roots, note })
-    };
-    if let Some(p) = polynomial(&node, x) {
+    let done = |roots, note| Ok(Answer::Roots { name: x.into(), roots, note });
+    if let Some(p) = coefficients(&node, x) {
         if p.len() == 1 {
-            return Ok(Answer::Words(String::from(if p[0].is_zero() { "Always true" } else { "Never true" })));
+            return Ok(Answer::Words(String::from(if p[0].size() == 0.0 { "Always true" } else { "Never true" })));
         }
-        if let Some((roots, note)) = exact_roots(p)? {
-            return done(roots, note);
-        }
+        let (roots, note) = poly_roots(&p)?;
+        return done(roots, note);
     }
     let f = Quick::new(names, &node, x, names.angle)?;
     let found = search(&f);
@@ -940,7 +950,8 @@ pub fn solve(names: &Names, a: &Node, b: &Node, x: &str) -> Result<Answer, CalcE
     let mut found = found;
     found.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
     found.truncate(8);
-    done(found.iter().map(|&v| (format_decimal(v), v)).collect(), note)
+    found.sort_by(f64::total_cmp);
+    done(found.iter().map(|&v| Root::from_pair((v, 0.0))).collect(), note)
 }
 
 /// Where `f` crosses nothing between `a` and `b`, which it is known to do.

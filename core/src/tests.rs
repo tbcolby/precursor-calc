@@ -64,6 +64,7 @@ fn function_keys_are_real_codes() {
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Algebra));
     c.on_key(Key::F(1));
     c.on_key(Key::F(1));
+    c.on_key(Key::F(1));
     assert_eq!(c.overlay(), Overlay::None, "and closes after the last");
     c.on_key(Key::F(3));
     c.on_key(Key::Backspace);
@@ -566,7 +567,7 @@ fn random_keys_on_every_screen() {
     let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 5];
+    let mut seen = [0; 6];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
@@ -577,17 +578,17 @@ fn random_keys_on_every_screen() {
                 c.on_key(Key::F(4));
             }
             press(&mut c, "CC");
-            if i % 1200 == 0 {
+            if i % 1500 == 0 {
                 c.on_key(Key::F(3));
                 press(&mut c, "g");
             } else {
-                press(&mut c, ["x^2-2", "1/x", "sin(x)"][i / 300 % 3]);
+                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r"][i / 300 % 4]);
                 c.on_key(Key::F(2));
             }
         }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         c.on_key(all[(seed >> 33) as usize % all.len()]);
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4 }] += 1;
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
@@ -632,4 +633,20 @@ fn a_grid_is_filled_in_and_used() {
 fn brackets_close_in_their_own_order() {
     assert_eq!(alg("det([1,2;3,4").answer().0, "-2");
     assert_eq!(alg("2*(3+[1+1").answer().0, "10");
+}
+
+#[test]
+fn complex_answers_are_kept_and_drawn() {
+    let mut c = alg("x^3=1");
+    assert_eq!(c.answer(), ("x = 1".into(), "and 2 complex: D shows them, F2 draws them".into()));
+    c.on_key(Key::F(2));
+    let View::Plane(p) = c.view() else { panic!() };
+    assert_eq!(p.points.len(), 3);
+    c.on_key(Key::Right);
+    let View::Plane(p) = c.view() else { panic!() };
+    assert_eq!(p.about(), "size 1   angle -120 degrees");
+    let c = alg("(1/3+2i)/7");
+    let mut d = Calculator::new();
+    d.load(serde_json::from_str(&serde_json::to_string(&c.to_saved()).unwrap()).unwrap()).unwrap();
+    assert_eq!(d.names().ans.num, c.names().ans.num);
 }

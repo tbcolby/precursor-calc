@@ -12,6 +12,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
 - **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
 - **Grids** (F3 `g` fills one in): `[1,2;3,4]`, exact. `det inv tr rref rank trace dot cross norm eig id`, powers, `a[2,1]` for one number. `D` shows each row operation.
+- **Complex numbers**: `sqrt(-4)` is `2i`, `(1+i)^10` is `32i`, exact where they can be. Every function takes them; `re im arg conj cis` too. A polynomial gives all its roots, and F2 draws them as points on the plane.
 - **Several equations**: `2x+3y=7, x-y=1/2` is exact, with the elimination step by step. Ones that curve, such as `x^2+y^2=25, x+y=7`, are searched for.
 - **Names**: `r=4`, `f(x)=x^2-2`. They are kept. F3 `n` lists them and F3 `f` forgets them.
 - **Percentages**: `80+15%` is 92, `15% of 80` is 12. With a number after it, `%` is the remainder: `17%5`.
@@ -44,7 +45,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `M` / `A` / `B` | Toggle ALG/RPN / cycle angle mode / cycle display base |
 | | `S` then `0-9` | Store ans (ALG) or X (RPN) in a register |
 | | `K` then `0-9` | Recall a register (the prompt lists their values) |
-| | F1 | Functions, four pages: F1 again or → turns the page |
+| | F1 | Functions, five pages: F1 again or → turns the page |
 | | F2 | Graph |
 | | F3 | More |
 | | F4 | Leave the app (it stays running; state is saved if it changed) |
@@ -109,6 +110,7 @@ core/src/big.rs         whole numbers of any length, fractions, pi
 core/src/expr.rs        what was typed, as a tree
 core/src/eval.rs        exact evaluation, names, units
 core/src/calculus.rs    solving, derivatives, areas
+core/src/complex.rs     numbers with an i, and all roots of a polynomial
 core/src/grid.rs        matrices and the grid editor
 core/src/graph.rs       curves and the places worth stopping at
 core/src/bits.rs        the bit view

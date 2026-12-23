@@ -8,6 +8,7 @@ pub enum MenuId {
     Trig,
     Algebra,
     Grids,
+    Complex,
     More,
 }
 
@@ -27,16 +28,18 @@ impl MenuId {
             MenuId::Math => Some(MenuId::Trig),
             MenuId::Trig => Some(MenuId::Algebra),
             MenuId::Algebra => Some(MenuId::Grids),
-            MenuId::Grids | MenuId::More => None,
+            MenuId::Grids => Some(MenuId::Complex),
+            MenuId::Complex | MenuId::More => None,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            MenuId::Math => "Functions 1 of 4",
-            MenuId::Trig => "Functions 2 of 4: angles",
-            MenuId::Algebra => "Functions 3 of 4: algebra",
-            MenuId::Grids => "Functions 4 of 4: grids",
+            MenuId::Math => "Functions 1 of 5",
+            MenuId::Trig => "Functions 2 of 5: angles",
+            MenuId::Algebra => "Functions 3 of 5: algebra",
+            MenuId::Grids => "Functions 4 of 5: grids",
+            MenuId::Complex => "Functions 5 of 5: with an i",
             MenuId::More => "More",
         }
     }
@@ -47,6 +50,7 @@ impl MenuId {
             MenuId::Trig => TRIG,
             MenuId::Algebra => ALGEBRA,
             MenuId::Grids => GRIDS,
+            MenuId::Complex => COMPLEX,
             MenuId::More => MORE,
         }
     }
@@ -154,6 +158,16 @@ static GRIDS: &[MenuItem] = &[
     item('0', "rank(", MenuAction::Type("rank(")),
 ];
 
+static COMPLEX: &[MenuItem] = &[
+    item('1', "i  the root of -1", MenuAction::Type("i")),
+    item('2', "abs(  its size", MenuAction::Type("abs(")),
+    item('3', "arg(  its angle", MenuAction::Type("arg(")),
+    item('4', "conj(  mirrored", MenuAction::Type("conj(")),
+    item('5', "re(  the plain part", MenuAction::Type("re(")),
+    item('6', "im(  the part with i", MenuAction::Type("im(")),
+    item('7', "cis(  size 1, that angle", MenuAction::Type("cis(")),
+];
+
 static MORE: &[MenuItem] = &[
     f('1', Func::Abs),
     f('2', Func::Floor),
@@ -183,7 +197,7 @@ mod tests {
 
     #[test]
     fn keys_are_unique_per_menu() {
-        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::More] {
+        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::Complex, MenuId::More] {
             let items = m.items();
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());

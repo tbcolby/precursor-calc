@@ -3,7 +3,7 @@
 
 
 use calc_core::bits::Bits;
-use calc_core::calculator::{Overlay, Page, View};
+use calc_core::calculator::{Plane, Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::grid::{Grid, Sheet};
 use calc_core::functions::NumberBase;
@@ -381,6 +381,48 @@ fn draw_sheet(screen: &Screen, s: &Sheet) {
     screen.text_in(Point::new(MARGIN + 2, floor + 4), Point::new(w - MARGIN, floor + 4 + regular), GlyphStyle::Bold, &place);
 }
 
+/// Numbers with an i, as arrows from the middle.
+fn draw_plane(screen: &Screen, p: &Plane) {
+    let w = screen.size().x;
+    let top = screen.header("Across: plain   Up: with an i") + 4;
+    let bottom = screen.footer("arrows: next one   F4 back");
+    let line = screen.line_height(GlyphStyle::Regular);
+    let floor = bottom - 2 * line - 12;
+    let half = ((w / 2 - 4).min((floor - top) / 2 - 2)) as f64;
+    let (cx, cy) = (w / 2, (top + floor) / 2);
+    let reach = p.reach();
+    let at = |x: f64, y: f64| Point::new(cx + (x / reach * half) as isize, cy - (y / reach * half) as isize);
+    let h = half as isize;
+    screen.line(Point::new(cx - h, cy), Point::new(cx + h, cy));
+    screen.line(Point::new(cx, cy - h), Point::new(cx, cy + h));
+    let step = calc_core::graph::step(reach * 2.0);
+    for k in 1..=(reach / step) as i32 {
+        for s in [-1.0, 1.0] {
+            let (a, b) = (at(s * step * k as f64, 0.0), at(0.0, s * step * k as f64));
+            screen.line(Point::new(a.x, a.y - 3), Point::new(a.x, a.y + 3));
+            screen.line(Point::new(b.x - 3, b.y), Point::new(b.x + 3, b.y));
+        }
+    }
+    // The circle of size one, in dots, when it can be seen.
+    if reach < 8.0 {
+        for k in 0..72 {
+            let (s, c) = (k as f64 * core::f64::consts::PI / 36.0).sin_cos();
+            let d = at(c, s);
+            screen.fill(d, Point::new(d.x + 1, d.y + 1), PixelColor::Dark);
+        }
+    }
+    for (i, r) in p.points.iter().enumerate() {
+        let d = at(r.re, r.im);
+        screen.line(Point::new(cx, cy), d);
+        let size = if i == p.at { 6 } else { 3 };
+        screen.fill(Point::new(d.x - size, d.y - size), Point::new(d.x + size, d.y + size), PixelColor::Dark);
+    }
+    let marked = &p.points[p.at];
+    let line_at = |y: isize, style, text: &str| screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + line), style, text);
+    line_at(floor + 4, GlyphStyle::Bold, &format!("{} of {}   {}", p.at + 1, p.points.len(), marked.text));
+    line_at(floor + 6 + line, GlyphStyle::Regular, &p.about());
+}
+
 /// A grid as an answer, between its brackets. Gives where its top came.
 fn draw_answer_grid(screen: &Screen, g: &Grid, bottom: isize) -> isize {
     const ROWS: usize = 6;
@@ -450,6 +492,10 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Plane(p) => {
+            draw_plane(screen, p);
             return screen.flush();
         }
         View::Sheet(s) => {

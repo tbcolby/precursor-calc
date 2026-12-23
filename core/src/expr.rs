@@ -64,11 +64,11 @@ pub enum Known {
 
 /// Functions of more than one number, or of a whole expression.
 pub const CALLS: &[&str] =
-    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick"];
+    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis"];
 
 /// Names that can't be given to something else.
 pub fn reserved(name: &str) -> bool {
-    name == "ans" || matches!(name, "in" | "to" | "as" | "of") || CALLS.contains(&name) || Func::from_name(name).is_some()
+    name == "ans" || name == "i" || matches!(name, "in" | "to" | "as" | "of") || CALLS.contains(&name) || Func::from_name(name).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -485,7 +485,7 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
     let equation = toks.contains(&Tok::Equal);
     let mut p = Parser { toks, pos: 0, known, params: Vec::new(), equation, depth: 0 };
     let line = if let Some((name, params, at)) = p.definition() {
-        if params.iter().any(|p| reserved(p)) {
+        if params.iter().any(|p| p != "i" && reserved(p)) {
             return Err(CalcError::Domain("That name is taken"));
         }
         p.pos = at;
@@ -545,6 +545,11 @@ impl From<Num> for Node {
         match n {
             Num::Exact(r) => Node::Num(r),
             Num::Real(v) => Node::Real(v),
+            Num::Complex(p) => {
+                let (re, im) = *p;
+                let up = bin(Op::Mul, Node::from(im), Node::Name("i".into()));
+                if re.size() == 0.0 { up } else { bin(Op::Add, Node::from(re), up) }
+            }
             Num::Grid(g) => Node::Grid(g.rows, g.cells.into_iter().map(Node::from).collect()),
         }
     }

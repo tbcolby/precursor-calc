@@ -134,9 +134,15 @@ pub fn find(name: &str) -> Option<Unit> {
 /// The name of what these dimensions measure.
 pub fn kind_name(dim: Dim) -> Option<&'static str> { KINDS.iter().find(|k| k.dim == dim).map(|k| k.name) }
 
-/// `m/s^2`, in base units.
+/// Combinations with a name of their own.
+const NAMED: [(&str, Dim); 6] = [("n", FORCE), ("pa", PRESS), ("j", ENERGY), ("w", POWER), ("v", [2, 1, -3, -1, 0, 0, 0, 0]), ("ohm", [2, 1, -3, -2, 0, 0, 0, 0])];
+
+/// `m/s^2`, or `n` where the combination has a name.
 pub fn base_label(dim: Dim) -> String {
     use core::fmt::Write;
+    if let Some((name, _)) = NAMED.iter().find(|n| n.1 == dim) {
+        return (*name).into();
+    }
     let mut s = String::new();
     for (sign, join) in [(1, "*"), (-1, "/")] {
         for (name, p) in BASE.iter().zip(dim).filter(|(_, p)| p.signum() == sign) {
@@ -174,7 +180,11 @@ mod tests {
     #[test]
     fn base_labels() {
         assert_eq!(base_label(d(1, 0, -2)), "m/s^2");
-        assert_eq!(base_label(d(2, 1, -2)), "m^2*kg/s^2");
+        assert_eq!(base_label(d(2, 2, -2)), "m^2*kg^2/s^2");
+        for (name, dim) in NAMED {
+            let u = find(name).unwrap();
+            assert_eq!((u.dim, u.factor, base_label(dim).as_str()), (dim, Rat::one(), name));
+        }
         assert_eq!(base_label(d(0, 0, -1)), "1/s");
         assert_eq!(kind_name(SPEED), Some("Speed"));
     }

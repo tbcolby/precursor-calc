@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use crate::big::{Nat, Rat};
 use crate::calculus;
+use crate::complex;
 use crate::expr::{self, Known, Line, Node, Target};
 use crate::format::{format_decimal, format_number};
 use crate::grid::{Grid, Steps};
@@ -20,6 +21,8 @@ const DEEPEST: usize = 24;
 pub enum Num {
     Exact(Rat),
     Real(f64),
+    /// With an `i`: neither part is a grid, and the second is never exactly 0.
+    Complex(Box<(Num, Num)>),
     Grid(Box<Grid>),
 }
 
@@ -28,7 +31,7 @@ impl Num {
         match self {
             Num::Exact(r) => r.to_f64(),
             Num::Real(v) => *v,
-            Num::Grid(_) => f64::NAN,
+            Num::Grid(_) | Num::Complex(_) => f64::NAN,
         }
     }
 
@@ -36,11 +39,20 @@ impl Num {
 
     pub fn is_exact(&self) -> bool { matches!(self, Num::Exact(_)) }
 
+    /// Exact in every part.
+    pub fn is_exact_all(&self) -> bool {
+        match self {
+            Num::Complex(p) => p.0.is_exact() && p.1.is_exact(),
+            n => n.is_exact(),
+        }
+    }
+
     /// How far from nothing.
     pub fn size(&self) -> f64 {
         match self {
             Num::Exact(r) if r.is_zero() => 0.0,
             Num::Exact(r) => r.to_f64().abs().max(f64::MIN_POSITIVE),
+            Num::Complex(p) => p.0.size().hypot(p.1.size()),
             n => n.to_f64().abs(),
         }
     }
@@ -58,6 +70,7 @@ impl Num {
         match self {
             Num::Exact(r) if r.top().bits() + r.bottom().bits() < 40 => r.text(),
             Num::Grid(g) => g.text(Num::short),
+            Num::Complex(_) => complex::text(self, Num::short),
             n => {
                 let v = n.to_f64();
                 format_decimal(format!("{v:.5e}").parse().unwrap_or(v))
@@ -77,6 +90,7 @@ impl Num {
                 if s.contains('.') && digits > 15 { s } else { format!("{v:.16e}") }
             }
             Num::Grid(g) => g.text(Num::typed),
+            Num::Complex(_) => complex::text(self, Num::typed),
         }
     }
 
@@ -94,10 +108,21 @@ impl Num {
         if a.grid().is_some() || b.grid().is_some() {
             return Grid::op(op, a, b);
         }
+        if matches!(a, Num::Complex(_)) || matches!(b, Num::Complex(_)) {
+            return complex::op(op, a, b);
+        }
         let rounded = || op.evaluate(a.to_f64(), b.to_f64());
-        let (Num::Exact(x), Num::Exact(y)) = (a, b) else { return rounded().map(Num::Real) };
+        // A power of something below nothing has an i in it.
+        let turned = op == Op::Pow && a.to_f64() < 0.0 && !b.is_whole();
+        let (Num::Exact(x), Num::Exact(y)) = (a, b) else { return if turned { complex::op(op, a, b) } else { rounded().map(Num::Real) } };
         if y.is_zero() && matches!(op, Op::Div | Op::Mod) {
             return Err(CalcError::DivideByZero);
+        }
+        if turned && y.bottom().to_u64() != Some(2) {
+            return complex::op(op, a, b);
+        }
+        if turned {
+            return Num::op(Op::Pow, &Num::func(Func::Sqrt, a, AngleMode::Radians)?, &Num::Exact(y.mul(&Rat::from(2)).ok_or(CalcError::Overflow)?));
         }
         Num::or(
             match op {
@@ -121,6 +146,18 @@ impl Num {
     pub fn func(f: Func, a: &Num, angle: AngleMode) -> Result<Num, CalcError> {
         if let Num::Grid(g) = a {
             return Ok(Num::Grid(Box::new(g.map(|c| Num::func(f, c, angle))?)));
+        }
+        let x = a.to_f64();
+        let beyond = match f {
+            _ if matches!(a, Num::Complex(_)) => true,
+            Func::Sqrt | Func::Ln | Func::Log | Func::Log2 => x < 0.0,
+            Func::Asin | Func::Acos => x.abs() > 1.0,
+            Func::Acosh => x < 1.0,
+            Func::Atanh => x.abs() > 1.0,
+            _ => false,
+        };
+        if beyond {
+            return complex::func(f, a, angle);
         }
         let rounded = || f.evaluate(a.to_f64(), angle);
         let Num::Exact(x) = a else { return rounded().map(Num::Real) };
@@ -150,6 +187,10 @@ impl Num {
     }
 
     fn fraction(&self) -> Option<String> {
+        if let Num::Complex(p) = self {
+            let any = p.0.fraction().is_some() || p.1.fraction().is_some();
+            return (any && self.is_exact_all()).then(|| self.short());
+        }
         let r = self.exact()?;
         (!r.is_whole() && r.bottom().bits() <= 40 && r.top().bits() <= 60 && r.decimal(8).is_none()).then(|| r.text())
     }
@@ -158,7 +199,7 @@ impl Num {
         match self {
             Num::Exact(r) => r.is_whole(),
             Num::Real(v) => *v == v.trunc(),
-            Num::Grid(_) => false,
+            Num::Grid(_) | Num::Complex(_) => false,
         }
     }
 }
@@ -198,8 +239,8 @@ impl Value {
     /// The number as it is shown: in its own unit.
     pub fn shown_num(&self) -> Num {
         let Some(u) = self.shown.as_ref().filter(|_| self.num.grid().is_none()) else { return self.num.clone() };
-        let exact = self.num.exact().and_then(|r| r.sub(&u.offset)?.div(&u.factor));
-        exact.map_or_else(|| Num::Real((self.num.to_f64() - u.offset.to_f64()) / u.factor.to_f64()), Num::Exact)
+        let less = Num::op(Op::Sub, &self.num, &Num::Exact(u.offset.clone()));
+        less.and_then(|n| Num::op(Op::Div, &n, &Num::Exact(u.factor.clone()))).unwrap_or_else(|_| self.num.clone())
     }
 
     pub fn unit_label(&self) -> String {
@@ -214,6 +255,10 @@ impl Value {
         let n = self.shown_num();
         if let Num::Grid(g) = &n {
             return g.text(|c| c.fraction().filter(|_| base == NumberBase::Decimal).unwrap_or(Value::from_num(c.clone()).text(base)));
+        }
+        if let Num::Complex(_) = &n {
+            let s = complex::text(&n, |c| Value::from_num(c.clone()).text(base));
+            return if self.is_plain() { s } else { format!("({s}) {}", self.unit_label()) };
         }
         let s = match (&n, base) {
             (Num::Exact(r), NumberBase::Decimal) if r.is_whole() && r.top().bits() <= 66 && r.text().len() <= 20 => r.text(),
@@ -282,6 +327,14 @@ impl Default for Names {
     fn default() -> Self { Names { ans: Value::from(Rat::zero()), numbers: Vec::new(), functions: Vec::new(), angle: AngleMode::Degrees } }
 }
 
+/// One answer: as written by hand, and as a rounded number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Root {
+    pub text: String,
+    pub re: f64,
+    pub im: f64,
+}
+
 /// What a line came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -289,7 +342,7 @@ pub enum Answer {
     /// Shown in this base whatever the display is set to.
     InBase(Value, NumberBase),
     /// The name, each answer as text and as a number, and anything there is to add.
-    Roots { name: String, roots: Vec<(String, f64)>, note: &'static str },
+    Roots { name: String, roots: Vec<Root>, note: &'static str },
     /// A formula and how it was reached: the rule, and what it gave.
     Formula { node: Node, steps: Vec<(&'static str, String)>, note: &'static str },
     /// Plain words: `true`, `2^3*5`.
@@ -318,6 +371,8 @@ impl Names {
             if v.num.grid().is_some() { Known::Grid } else { Known::Number }
         } else if self.functions.iter().any(|f| f.name == name) {
             Known::Function
+        } else if name == "i" {
+            Known::Number
         } else {
             Known::No
         }
@@ -396,8 +451,8 @@ impl Names {
         match &answer {
             Answer::Value(v) | Answer::InBase(v, _) | Answer::Worked { value: v, .. } => self.ans = v.clone(),
             Answer::Roots { roots, .. } => {
-                if let Some((text, v)) = roots.first() {
-                    self.ans = Rat::parse(text).map_or(Value::from(*v), Value::from);
+                if let Some(r) = roots.first() {
+                    self.ans = calculus::fraction(&r.text).map_or_else(|| Value::from_num(complex::make(Num::Real(r.re), Num::Real(r.im))), Value::from);
                 }
             }
             Answer::Named(name, v) => {
@@ -481,7 +536,11 @@ impl Names {
         match node {
             Node::Num(r) => Ok(Value::from(r.clone())),
             Node::Real(v) => Ok(Value::from(*v)),
-            Node::Name(n) => local.iter().rev().find(|l| l.0 == *n).map(|l| &l.1).or_else(|| self.number(n)).cloned().ok_or_else(|| CalcError::Unknown(n.clone())),
+            Node::Name(n) => match local.iter().rev().find(|l| l.0 == *n).map(|l| &l.1).or_else(|| self.number(n)) {
+                Some(v) => Ok(v.clone()),
+                None if n == "i" => Ok(Value::from_num(complex::make(Num::Exact(Rat::zero()), Num::Exact(Rat::one())))),
+                None => Err(CalcError::Unknown(n.clone())),
+            },
             Node::Neg(a) => {
                 let v = go(a)?;
                 if is_reading(&v) && matches!(**a, Node::With(..)) {
@@ -666,6 +725,19 @@ impl Names {
                     };
                 }
                 Ok(Value::from(Rat::from(out)))
+            }
+            "re" | "im" | "conj" | "arg" | "cis" => {
+                let part = |a: &Num| match name {
+                    "re" => Ok(complex::parts(a).0),
+                    "im" => Ok(complex::parts(a).1),
+                    "conj" => complex::conj(a),
+                    "arg" => complex::arg(a, self.angle),
+                    _ => Ok(complex::make(Num::func(Func::Cos, a, self.angle)?, Num::func(Func::Sin, a, self.angle)?)),
+                };
+                match plain(go(0)?)? {
+                    Num::Grid(g) => g.map(part).map(whole_grid),
+                    n => part(&n).map(Value::from_num),
+                }
             }
             "root" => {
                 let (a, n) = (plain(go(0)?)?, plain(go(1)?)?);

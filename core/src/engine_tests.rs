@@ -22,7 +22,7 @@ fn say(a: &Answer) -> String {
     match a {
         Answer::Value(v) => v.fraction().unwrap_or(v.text(NumberBase::Decimal)),
         Answer::InBase(v, b) => v.text(*b),
-        Answer::Roots { roots, .. } => roots.iter().map(|r| r.0.clone()).collect::<Vec<_>>().join(" | "),
+        Answer::Roots { roots, .. } => roots.iter().map(|r| r.text.clone()).collect::<Vec<_>>().join(" | "),
         Answer::Formula { node, .. } => node.text(),
         Answer::Words(w) => w.clone(),
         Answer::Worked { value: v, .. } => v.fraction().unwrap_or(v.text(NumberBase::Decimal)),
@@ -163,7 +163,7 @@ fn solving() {
         ("ln(x)=1", "2.71828182846"),
         ("1/x=0", "! No answer between -1000000 and 1000000"),
         ("x*y=3", "! Only one unknown at a time: x, y"),
-        ("x^3=2", "1.25992104989"),
+        ("x^3=2", "1.25992104989 | -0.629960524947 - 1.09112363597i | -0.629960524947 + 1.09112363597i"),
     ]);
     assert_eq!(ask(&["f(x)=x^2-2", "f(x)=0", "f(x)=x"]), "f(x)=x", "this names f again, it doesn't solve");
     assert_eq!(ask(&["f(x)=x^2-2", "solve(f(x)=0)"]), "-sqrt(2) | sqrt(2)");
@@ -293,7 +293,7 @@ fn primes_and_factors() {
 #[test]
 fn nonsense_never_crashes() {
     const BITS: &[&str] = &[
-        "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
+        "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
         "c", "ans", "pi", "1e300", "0x", "gcd(", "ncr(", "of", "log2", "root(", "mod(", "ln(", "f(x)=",
     ];
     let mut dice = Dice(5);
@@ -303,7 +303,7 @@ fn nonsense_never_crashes() {
         let line: String = (0..len).map(|_| BITS[dice.roll(BITS.len())]).collect();
         match n.enter(&line) {
             Ok(Answer::Value(v) | Answer::Named(_, v)) => {
-                let fine = |n: &crate::eval::Num| n.is_exact() || n.to_f64().is_finite();
+                let fine = |n: &crate::eval::Num| n.size().is_finite() || n.is_exact_all();
                 assert!(v.num.grid().map_or(fine(&v.num), |g| g.cells.iter().all(fine)), "{line}");
                 for b in [NumberBase::Decimal, NumberBase::Hexadecimal] {
                     assert!(!v.text(b).contains("NaN"), "{line}");
@@ -406,4 +406,45 @@ fn grids_agree_with_themselves() {
         assert_eq!(p[0].to_f64().abs(), det(&a).to_f64().abs());
     }
     assert!(turned > 200);
+}
+
+// ---- 0.6: numbers with an i ----
+
+#[test]
+fn complex_numbers() {
+    table(&[
+        ("sqrt(-4)", "2i"),
+        ("i^2", "-1"),
+        ("(1+2i)(3-i)", "5 + 5i"),
+        ("(1+i)/(1-i)", "i"),
+        ("1/(3+4i)", "0.12 - 0.16i"),
+        ("1/(3+3i)", "1/6 - (1/6)i"),
+        ("(100+50i) ohm*2 amp", "(200 + 100i) v"),
+        ("10 ohm*2 amp", "20 v"),
+        ("2 kg*3 m/s^2", "6 n"),
+        ("(1+i)^10", "32i"),
+        ("sqrt(2i)", "1 + i"),
+        ("sqrt(3-4i)", "2 - i"),
+        ("abs(3+4i)", "5"),
+        ("e^(i pi)", "-1"),
+        ("ln(-1)/pi", "i"),
+        ("arg(-1+i)", "135"),
+        ("conj(2-3i)", "2 + 3i"),
+        ("re(2-3i)+im(2-3i)", "-1"),
+        ("cis(60)", "0.5 + 0.866025403784i"),
+        ("(-8)^(1/3)", "1 + 1.73205080757i"),
+        ("root(-8,3)", "-2"),
+        ("i^i", "0.207879576351"),
+        ("(2+i)!", "! That needs a plain number"),
+        ("i=3", "! That name is taken"),
+        ("x^3=1", "1 | -1/2 - sqrt(3)i/2 | -1/2 + sqrt(3)i/2"),
+        ("x^4=1", "-1 | 1 | -i | i"),
+        ("x^2=i", "-0.707106781187 - 0.707106781187i | 0.707106781187 + 0.707106781187i"),
+        ("eig([0,-1;1,0])", "value=-i | value=i"),
+        ("[1,i;-i,1]*[1;i]", "[0; 0]"),
+        ("sum(i^2,i,1,4)", "30"),
+        ("2i+3", "3 + 2i"),
+        ("sin(2)^2+cos(2)^2", "1"),
+    ]);
+    assert_eq!(ask(&["z=1/2+3i", "z*2"]), "1 + 6i");
 }
