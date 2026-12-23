@@ -7,6 +7,7 @@ pub enum MenuId {
     Math,
     Trig,
     Algebra,
+    Grids,
     More,
 }
 
@@ -25,15 +26,17 @@ impl MenuId {
         match self {
             MenuId::Math => Some(MenuId::Trig),
             MenuId::Trig => Some(MenuId::Algebra),
-            MenuId::Algebra | MenuId::More => None,
+            MenuId::Algebra => Some(MenuId::Grids),
+            MenuId::Grids | MenuId::More => None,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            MenuId::Math => "Functions 1 of 3",
-            MenuId::Trig => "Functions 2 of 3: angles",
-            MenuId::Algebra => "Functions 3 of 3: algebra",
+            MenuId::Math => "Functions 1 of 4",
+            MenuId::Trig => "Functions 2 of 4: angles",
+            MenuId::Algebra => "Functions 3 of 4: algebra",
+            MenuId::Grids => "Functions 4 of 4: grids",
             MenuId::More => "More",
         }
     }
@@ -43,6 +46,7 @@ impl MenuId {
             MenuId::Math => MATH,
             MenuId::Trig => TRIG,
             MenuId::Algebra => ALGEBRA,
+            MenuId::Grids => GRIDS,
             MenuId::More => MORE,
         }
     }
@@ -61,6 +65,8 @@ pub enum MenuAction {
     /// Everything there is to say about the last answer.
     Details,
     Bits,
+    /// A grid to fill in.
+    Sheet,
     /// The names that stand for something.
     Names,
     ForgetNames,
@@ -135,6 +141,19 @@ static ALGEBRA: &[MenuItem] = &[
     item('0', "mod(  as clocks count", MenuAction::Type("mod(")),
 ];
 
+static GRIDS: &[MenuItem] = &[
+    item('1', "Fill in a grid", MenuAction::Sheet),
+    item('2', "det(  determinant", MenuAction::Type("det(")),
+    item('3', "inv(  inverse", MenuAction::Type("inv(")),
+    item('4', "rref(  row reduce", MenuAction::Type("rref(")),
+    item('5', "tr(  rows into columns", MenuAction::Type("tr(")),
+    item('6', "eig(  eigenvalues", MenuAction::Type("eig(")),
+    item('7', "dot(  as in dot(a,b)", MenuAction::Type("dot(")),
+    item('8', "cross(  of three each", MenuAction::Type("cross(")),
+    item('9', "norm(  length", MenuAction::Type("norm(")),
+    item('0', "rank(", MenuAction::Type("rank(")),
+];
+
 static MORE: &[MenuItem] = &[
     f('1', Func::Abs),
     f('2', Func::Floor),
@@ -152,6 +171,7 @@ static MORE: &[MenuItem] = &[
     item('c', "Clear memory M0-M9", MenuAction::ClearMemory),
     item('d', "All about the answer", MenuAction::Details),
     item('p', "Bits of the answer", MenuAction::Bits),
+    item('g', "Grid of numbers", MenuAction::Sheet),
     item('n', "Names you have given", MenuAction::Names),
     item('f', "Forget those names", MenuAction::ForgetNames),
     item('w', "Overwrite unreadable save", MenuAction::OverwriteSaved),
@@ -163,7 +183,7 @@ mod tests {
 
     #[test]
     fn keys_are_unique_per_menu() {
-        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::More] {
+        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::More] {
             let items = m.items();
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());

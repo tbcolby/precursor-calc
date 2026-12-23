@@ -5,6 +5,7 @@
 use calc_core::bits::Bits;
 use calc_core::calculator::{Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
+use calc_core::grid::{Grid, Sheet};
 use calc_core::functions::NumberBase;
 use calc_core::{Calculator, Mode};
 use gam::menu::*;
@@ -22,6 +23,7 @@ fn text_right(screen: &Screen, y: isize, style: GlyphStyle, text: &str) {
 /// The main result: as large as fits. Long binary takes two small lines
 /// rather than losing its last digits.
 fn big_value(screen: &Screen, y: isize, value: &str) {
+    let value = &calc_core::format::ellipsize(value, 88);
     let n = value.chars().count();
     if n <= 20 {
         // Large text set from the right loses its last character: let that be a space.
@@ -352,6 +354,61 @@ fn draw_bits(screen: &Screen, b: &Bits) {
     }
 }
 
+/// The grid being filled in: the marked cell is written out in full below.
+fn draw_sheet(screen: &Screen, s: &Sheet) {
+    let w = screen.size().x;
+    let top = screen.header(&format!("Grid   {} by {}", s.rows(), s.cols)) + 6;
+    let bottom = screen.footer("F1 done  F2 column  F3 row  X Y remove  T turn  F4 back");
+    let regular = screen.line_height(GlyphStyle::Regular);
+    let floor = bottom - regular - 10;
+    let (row, across) = (regular + 8, 5.min(s.cols));
+    let wide = (w - 2 * MARGIN) / across as isize;
+    let fits = ((floor - top) / row) as usize;
+    let (r, c) = (s.at / s.cols, s.at % s.cols);
+    let (r0, c0) = ((r + 1).saturating_sub(fits), (c + 1).saturating_sub(across));
+    for i in 0..fits.min(s.rows() - r0) {
+        for j in 0..across {
+            let at = (r0 + i) * s.cols + c0 + j;
+            let (x, y) = (MARGIN + wide * j as isize, top + row * i as isize);
+            screen.frame(Point::new(x, y), Point::new(x + wide, y + row), 1);
+            screen.text_right(Point::new(x + wide - 5, y + 4), (wide - 8) as u16, GlyphStyle::Regular, &calc_core::format::ellipsize(&s.cells[at], (wide / 9) as usize));
+            if at == s.at {
+                screen.frame(Point::new(x + 1, y + 1), Point::new(x + wide - 1, y + row - 1), 2);
+            }
+        }
+    }
+    let place = format!("{},{}   {}_", r + 1, c + 1, s.cells[s.at]);
+    screen.text_in(Point::new(MARGIN + 2, floor + 4), Point::new(w - MARGIN, floor + 4 + regular), GlyphStyle::Bold, &place);
+}
+
+/// A grid as an answer, between its brackets. Gives where its top came.
+fn draw_answer_grid(screen: &Screen, g: &Grid, bottom: isize) -> isize {
+    const ROWS: usize = 6;
+    let w = screen.size().x;
+    let row = screen.line_height(GlyphStyle::Regular) + 3;
+    let (rows, cols) = (g.rows.min(ROWS), g.cols.min(5));
+    let cell = |r: usize, c: usize| calc_core::format::ellipsize(&g.at(r, c).short(), 11);
+    let wide = (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))).map(|(r, c)| cell(r, c).chars().count()).max().unwrap_or(1) as isize * 8 + 14;
+    let wide = wide.min((w - 60) / cols as isize);
+    let (right, top) = (w - MARGIN - 8, bottom - row * rows as isize - 2);
+    for r in 0..rows {
+        for c in 0..cols {
+            // What doesn't fit is said with dots; D shows it all.
+            let more = (r + 1 == rows && g.rows > rows) || (c + 1 == cols && g.cols > cols);
+            let x = right - wide * (cols - 1 - c) as isize - 6;
+            screen.text_right(Point::new(x, top + 2 + row * r as isize), (wide - 4) as u16, GlyphStyle::Regular, &if more { "…".into() } else { cell(r, c) });
+        }
+    }
+    let left = right - wide * cols as isize - 4;
+    for (x, way) in [(left, 1), (right, -1)] {
+        screen.line(Point::new(x, top), Point::new(x, bottom - 2));
+        for y in [top, bottom - 2] {
+            screen.line(Point::new(x.min(x + way * 5), y), Point::new(x.max(x + way * 5), y));
+        }
+    }
+    top
+}
+
 /// Headings and what goes under them, broken anywhere: a number has no spaces.
 fn draw_page(screen: &Screen, p: &Page) {
     const ACROSS: usize = 34;
@@ -363,6 +420,7 @@ fn draw_page(screen: &Screen, p: &Page) {
         if !head.is_empty() {
             lines.push((GlyphStyle::Bold, head.clone()));
         }
+        for text in text.split('\n') {
         let mut rest: Vec<char> = text.chars().collect();
         while rest.len() > ACROSS {
             let cut = rest[..=ACROSS].iter().rposition(|c| *c == ' ').filter(|c| *c > ACROSS / 2).unwrap_or(ACROSS);
@@ -371,6 +429,7 @@ fn draw_page(screen: &Screen, p: &Page) {
             rest = next.into_iter().skip_while(|c| *c == ' ').collect();
         }
         lines.push((GlyphStyle::Monospace, rest.into_iter().collect()));
+        }
         lines.push((GlyphStyle::Small, String::new()));
     }
     let fits = ((bottom - top) / (regular + 2)) as usize;
@@ -391,6 +450,10 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Sheet(s) => {
+            draw_sheet(screen, s);
             return screen.flush();
         }
         View::Page(p) => {
@@ -420,7 +483,15 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
                 None => {
                     let typing = so_far.is_some();
                     let (answer, aside) = calc.answer();
-                    row(screen, y, GlyphStyle::Large, if typing { "so far" } else { "ans" }, so_far.as_ref().unwrap_or(&answer));
+                    let grid = calc.answer_grid().filter(|_| !typing);
+                    let label = if typing { "so far" } else { "ans" };
+                    if let Some(g) = grid {
+                        let top = draw_answer_grid(screen, g, bottom - 2);
+                        screen.text_in(Point::new(MARGIN, y), Point::new(MARGIN + 34, y + small), GlyphStyle::Small, label);
+                        y = top - 4;
+                    } else {
+                        row(screen, y, GlyphStyle::Large, label, so_far.as_ref().unwrap_or(&answer));
+                    }
                     let aside = if typing || !calc.input().is_empty() { calc.hint() } else { &aside };
                     if !aside.is_empty() {
                         y -= small;

@@ -10,6 +10,7 @@ use crate::eval::{Answer, Names, Num, Value};
 use crate::expr::{Known, Node};
 use crate::format::format_decimal;
 use crate::functions::{AngleMode, CalcError, Func, Op};
+use crate::grid::Grid;
 
 fn bin(op: Op, a: Node, b: Node) -> Node { Node::Bin(op, Box::new(a), Box::new(b)) }
 fn fun(f: Func, a: Node) -> Node { Node::Fun(f, Box::new(a)) }
@@ -17,101 +18,139 @@ fn mul(a: Node, b: Node) -> Node { bin(Op::Mul, a, b) }
 fn pow(a: Node, b: Node) -> Node { bin(Op::Pow, a, b) }
 
 /// Put in what every name but `x` stands for, and open up the user's own functions.
-pub fn expand(names: &Names, node: &Node, x: &str, depth: usize) -> Result<Node, CalcError> {
+pub fn expand(names: &Names, node: &Node, x: &str, depth: usize) -> Result<Node, CalcError> { expand_all(names, node, &[x], depth) }
+
+pub fn expand_all(names: &Names, node: &Node, keep: &[&str], depth: usize) -> Result<Node, CalcError> {
     if depth > 24 {
         return Err(CalcError::Domain("That goes round in circles"));
     }
-    let go = |n: &Node| expand(names, n, x, depth);
-    Ok(match node {
-        Node::Name(n) if n == x => node.clone(),
-        Node::Name(_) | Node::With(..) => match names.value(node)? {
-            Value { num, .. } if names.value(node)?.is_plain() => match num {
-                Num::Exact(r) => Node::Num(r),
-                Num::Real(v) => Node::Real(v),
-            },
-            _ => return Err(CalcError::Domain("That needs a number without a unit")),
-        },
-        Node::Num(_) | Node::Real(_) => node.clone(),
-        Node::Neg(a) => Node::Neg(Box::new(go(a)?)),
-        Node::Percent(a) => bin(Op::Div, go(a)?, Node::num(100)),
+    let settled = |n: &Node| {
+        let v = names.value(n)?;
+        if v.is_plain() { Ok(Node::from(v.num)) } else { Err(CalcError::Domain("That needs a number without a unit")) }
+    };
+    match node {
+        Node::Name(n) if keep.contains(&n.as_str()) => Ok(node.clone()),
+        Node::Name(_) | Node::With(..) => settled(node),
+        Node::Percent(a) => Ok(bin(Op::Div, expand_all(names, a, keep, depth)?, Node::num(100))),
         Node::Bin(op @ (Op::Add | Op::Sub), a, b) if matches!(**b, Node::Percent(_)) => {
-            let a = go(a)?;
-            mul(a, bin(*op, Node::num(1), go(b)?))
+            let (a, b) = (expand_all(names, a, keep, depth)?, expand_all(names, b, keep, depth)?);
+            Ok(mul(a, bin(*op, Node::num(1), b)))
         }
-        Node::Bin(op, a, b) => bin(*op, go(a)?, go(b)?),
-        Node::Fun(f, a) => fun(*f, go(a)?),
-        Node::Equal(a, b) => Node::Equal(Box::new(go(a)?), Box::new(go(b)?)),
         Node::Call(name, args) => {
             if let Some(f) = names.functions.iter().find(|f| f.name == *name) {
                 if f.params.len() != args.len() {
                     return Err(CalcError::Say(format!("{name} takes {}", f.params.join(", "))));
                 }
-                let args = args.iter().map(go).collect::<Result<Vec<_>, _>>()?;
-                let body = put_in(&f.body, &f.params, &args);
-                return expand_body(names, &body, x, depth + 1);
+                let args = args.iter().map(|a| expand_all(names, a, keep, depth)).collect::<Result<Vec<_>, _>>()?;
+                return expand_all(names, &put_in(&f.body, &f.params, &args)?, keep, depth + 1);
             }
-            if !node.has(x) {
-                return match names.value(node)?.num {
-                    Num::Exact(r) => Ok(Node::Num(r)),
-                    Num::Real(v) => Ok(Node::Real(v)),
-                };
+            if !keep.iter().any(|x| node.has(x)) {
+                return settled(node);
             }
-            Node::Call(name.clone(), args.iter().map(go).collect::<Result<Vec<_>, _>>()?)
+            node.map(&mut |n| expand_all(names, n, keep, depth))
         }
-    })
+        _ => node.map(&mut |n| expand_all(names, n, keep, depth)),
+    }
 }
 
-/// The body of a function, whose own names are already filled in.
-fn expand_body(names: &Names, node: &Node, x: &str, depth: usize) -> Result<Node, CalcError> { expand(names, node, x, depth) }
-
-fn put_in(node: &Node, params: &[String], args: &[Node]) -> Node {
-    let go = |n: &Node| Box::new(put_in(n, params, args));
+pub fn put_in(node: &Node, params: &[String], args: &[Node]) -> Result<Node, CalcError> {
     match node {
-        Node::Name(n) => params.iter().position(|p| p == n).map_or_else(|| node.clone(), |i| args[i].clone()),
-        Node::Num(_) | Node::Real(_) => node.clone(),
-        Node::Neg(a) => Node::Neg(go(a)),
-        Node::Percent(a) => Node::Percent(go(a)),
-        Node::With(a, u) => Node::With(go(a), u.clone()),
-        Node::Bin(op, a, b) => Node::Bin(*op, go(a), go(b)),
-        Node::Fun(f, a) => Node::Fun(*f, go(a)),
-        Node::Equal(a, b) => Node::Equal(go(a), go(b)),
-        Node::Call(n, a) => Node::Call(n.clone(), a.iter().map(|a| put_in(a, params, args)).collect()),
+        Node::Name(n) => Ok(params.iter().position(|p| p == n).map_or_else(|| node.clone(), |i| args[i].clone())),
+        _ => node.map(&mut |n| put_in(n, params, args)),
     }
 }
 
 /// An expression ready to be worked out hundreds of times, in rounded numbers.
 #[derive(Clone, Debug)]
 pub struct Quick {
-    node: Node,
+    node: Fast,
     angle: AngleMode,
 }
 
+#[derive(Clone, Debug)]
+enum Fast {
+    Is(f64),
+    /// Which of the unknowns.
+    Of(usize),
+    Neg(Box<Fast>),
+    Bin(Op, Box<Fast>, Box<Fast>),
+    Fun(Func, Box<Fast>),
+    Two(Pair, Box<Fast>, Box<Fast>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Pair {
+    Min,
+    Max,
+    Mod,
+    Root,
+}
+
 impl Quick {
-    pub fn new(names: &Names, node: &Node, x: &str, angle: AngleMode) -> Result<Quick, CalcError> {
-        fn round(n: Node) -> Result<Node, CalcError> {
-            Ok(match n {
-                Node::Num(r) => Node::Real(r.to_f64()),
-                Node::Fun(f, _) if f.is_constant() => Node::Real(f.evaluate(0.0, AngleMode::Radians)?),
-                Node::Neg(a) => Node::Neg(Box::new(round(*a)?)),
-                Node::Bin(op, a, b) => bin(op, round(*a)?, round(*b)?),
-                Node::Fun(f, a) => fun(f, round(*a)?),
-                Node::Real(_) | Node::Name(_) => n,
+    pub fn new(names: &Names, node: &Node, x: &str, angle: AngleMode) -> Result<Quick, CalcError> { Quick::of(names, node, &[x], angle) }
+
+    /// With several unknowns, given in this order later.
+    pub fn of(names: &Names, node: &Node, unknown: &[&str], angle: AngleMode) -> Result<Quick, CalcError> {
+        fn ready(n: &Node, unknown: &[&str]) -> Result<Fast, CalcError> {
+            let go = |n: &Node| ready(n, unknown).map(Box::new);
+            let made = match n {
+                Node::Num(r) => Fast::Is(r.to_f64()),
+                Node::Real(v) => Fast::Is(*v),
+                Node::Fun(f, _) if f.is_constant() => Fast::Is(f.evaluate(0.0, AngleMode::Radians)?),
+                Node::Name(n) => Fast::Of(unknown.iter().position(|u| u == n).ok_or_else(|| CalcError::Unknown(n.clone()))?),
+                Node::Neg(a) => Fast::Neg(go(a)?),
+                Node::Bin(op, a, b) => Fast::Bin(*op, go(a)?, go(b)?),
+                Node::Fun(f, a) => Fast::Fun(*f, go(a)?),
+                Node::Call(name, args) => match (name.as_str(), &args[..]) {
+                    ("min" | "max", [first, rest @ ..]) => {
+                        let which = if name == "min" { Pair::Min } else { Pair::Max };
+                        rest.iter().try_fold(ready(first, unknown)?, |a, b| Ok(Fast::Two(which, Box::new(a), go(b)?)))?
+                    }
+                    ("mod", [a, b]) => Fast::Two(Pair::Mod, go(a)?, go(b)?),
+                    ("root", [a, b]) => Fast::Two(Pair::Root, go(a)?, go(b)?),
+                    _ => return Err(CalcError::Domain("That can't be followed as x changes")),
+                },
                 _ => return Err(CalcError::Domain("That can't be followed as x changes")),
-            })
+            };
+            Ok(made)
         }
-        Ok(Quick { node: round(expand(names, node, x, 0)?)?, angle })
+        Ok(Quick { node: ready(&expand_all(names, node, unknown, 0)?, unknown)?.settle(angle), angle })
     }
 
     /// Not a number wherever there is no answer.
-    pub fn at(&self, x: f64) -> f64 { Self::run(&self.node, x, self.angle) }
+    pub fn at(&self, x: f64) -> f64 { self.node.run(&[x], self.angle) }
 
-    fn run(n: &Node, x: f64, angle: AngleMode) -> f64 {
-        match n {
-            Node::Real(v) => *v,
-            Node::Name(_) => x,
-            Node::Neg(a) => -Self::run(a, x, angle),
-            Node::Bin(op, a, b) => {
-                let (p, q) = (Self::run(a, x, angle), Self::run(b, x, angle));
+    pub fn at_all(&self, x: &[f64]) -> f64 { self.node.run(x, self.angle) }
+}
+
+impl Fast {
+    fn is_fixed(&self) -> bool { matches!(self, Fast::Is(_)) }
+
+    /// Work out once whatever doesn't change.
+    fn settle(self, angle: AngleMode) -> Fast {
+        let go = |a: Box<Fast>| Box::new(a.settle(angle));
+        let n = match self {
+            Fast::Neg(a) => Fast::Neg(go(a)),
+            Fast::Fun(f, a) => Fast::Fun(f, go(a)),
+            Fast::Bin(op, a, b) => Fast::Bin(op, go(a), go(b)),
+            Fast::Two(p, a, b) => Fast::Two(p, go(a), go(b)),
+            n => return n,
+        };
+        let fixed = match &n {
+            Fast::Neg(a) | Fast::Fun(_, a) => a.is_fixed(),
+            Fast::Bin(_, a, b) | Fast::Two(_, a, b) => a.is_fixed() && b.is_fixed(),
+            _ => false,
+        };
+        if fixed { Fast::Is(n.run(&[], angle)) } else { n }
+    }
+
+    fn run(&self, x: &[f64], angle: AngleMode) -> f64 {
+        match self {
+            Fast::Is(v) => *v,
+            Fast::Of(i) => x[*i],
+            Fast::Neg(a) => -a.run(x, angle),
+            Fast::Bin(op, a, b) => {
+                let (p, q) = (a.run(x, angle), b.run(x, angle));
                 match op {
                     Op::Add => p + q,
                     Op::Sub => p - q,
@@ -121,8 +160,20 @@ impl Quick {
                     op => op.evaluate(p, q).unwrap_or(f64::NAN),
                 }
             }
-            Node::Fun(f, a) => f.evaluate(Self::run(a, x, angle), angle).unwrap_or(f64::NAN),
-            _ => f64::NAN,
+            Fast::Fun(f, a) => f.evaluate(a.run(x, angle), angle).unwrap_or(f64::NAN),
+            Fast::Two(which, a, b) => {
+                let (p, q) = (a.run(x, angle), b.run(x, angle));
+                match which {
+                    _ if p.is_nan() || q.is_nan() => f64::NAN,
+                    Pair::Min => p.min(q),
+                    Pair::Max => p.max(q),
+                    Pair::Mod if q == 0.0 => f64::NAN,
+                    Pair::Mod => p - q * (p / q).floor(),
+                    // The third root of -8 is -2.
+                    Pair::Root if p < 0.0 && q % 2.0 != 0.0 && q == q.trunc() => -(-p).powf(1.0 / q),
+                    Pair::Root => p.powf(1.0 / q),
+                }
+            }
         }
     }
 }
@@ -628,6 +679,239 @@ fn quadratic(p: &[Rat]) -> Option<(Vec<(String, f64)>, &'static str)> {
     Some((both.to_vec(), ""))
 }
 
+type Roots = (Vec<(String, f64)>, &'static str);
+
+/// Every root, when they can all be written down.
+fn exact_roots(mut p: Vec<Rat>) -> Result<Option<Roots>, CalcError> {
+    let mut roots = Vec::new();
+    // Take the neat answers out one at a time; what is left may be a quadratic.
+    while p.len() > 3 {
+        let Some(r) = neat_root(&p) else { return Ok(None) };
+        roots.push((r.text(), r.to_f64()));
+        let mut q = alloc::vec![Rat::zero(); p.len() - 1];
+        let mut carry = Rat::zero();
+        for i in (1..p.len()).rev() {
+            carry = p[i].add(&carry.mul(&r).ok_or(CalcError::Overflow)?).ok_or(CalcError::Overflow)?;
+            q[i - 1] = carry.clone();
+        }
+        p = q;
+    }
+    if p.len() == 2 {
+        return Ok(p[0].neg().div(&p[1]).map(|r| {
+            roots.push((r.text(), r.to_f64()));
+            (roots, "")
+        }));
+    }
+    let Some((more, note)) = quadratic(&p) else { return Ok(None) };
+    let real = !roots.is_empty();
+    roots.extend(more.into_iter().filter(|r| !real || !r.1.is_nan()));
+    Ok(Some((roots, if real { "" } else { note })))
+}
+
+/// The numbers a grid only stretches by, and the directions they go with.
+pub fn eigen(g: &Grid) -> Result<Answer, CalcError> {
+    let p = g.characteristic()?;
+    let exact: Option<Vec<Rat>> = p.iter().map(|c| c.exact().cloned()).collect();
+    let mut note = "Vectors are given where the number is a fraction.";
+    let roots = match exact.map(exact_roots).transpose()?.flatten() {
+        Some(r) => r.0,
+        None => {
+            let x = || Node::Name("x".into());
+            let node = p.iter().enumerate().fold(Node::num(0), |s, (i, c)| bin(Op::Add, s, mul(Node::from(c.clone()), pow(x(), Node::num(i as i64)))));
+            note = "Found by searching: real ones only.";
+            search(&Quick::new(&Names::default(), &node, "x", AngleMode::Radians)?).into_iter().map(|v| (format_decimal(v), v)).collect()
+        }
+    };
+    if roots.is_empty() {
+        return Err(CalcError::Domain("It has no real eigenvalues"));
+    }
+    let mut out: Vec<Vec<(String, String)>> = Vec::new();
+    for (text, _) in roots {
+        if out.iter().any(|o| o[0].1 == text) {
+            continue;
+        }
+        let mut one = alloc::vec![("value".into(), text.clone())];
+        if let Some(k) = fraction(&text) {
+            let less = Num::op(Op::Mul, &Num::Grid(Box::new(Grid::identity(g.rows))), &Num::Exact(k))?;
+            if let Num::Grid(d) = Num::op(Op::Sub, &Num::Grid(Box::new(g.clone())), &less)? {
+                one.extend(d.null_space()?.iter().map(|v| ("vector".into(), v.text(Num::short))));
+            }
+        }
+        out.push(one);
+    }
+    Ok(Answer::Together { solutions: out, steps: Vec::new(), note })
+}
+
+/// `3` or `-1/2`, as [`Rat::text`] writes them.
+pub fn fraction(text: &str) -> Option<Rat> {
+    let (a, b) = text.split_once('/').unwrap_or((text, "1"));
+    Rat::parse(a)?.div(&Rat::parse(b)?)
+}
+
+/// Several equations at once.
+pub fn together(names: &Names, all: &[(Node, Node)]) -> Result<Answer, CalcError> {
+    let mut unknown = Vec::new();
+    for (a, b) in all {
+        a.names(&mut unknown);
+        b.names(&mut unknown);
+    }
+    unknown.retain(|n| names.known(n) == Known::No);
+    let n = unknown.len();
+    if n == 0 {
+        return Err(CalcError::Domain("There is no unknown in that"));
+    }
+    if n > 12 || all.len() > 12 {
+        return Err(CalcError::Domain("At most 12 by 12"));
+    }
+    let gaps: Vec<Node> = all.iter().map(|(a, b)| bin(Op::Sub, a.clone(), b.clone())).collect();
+    let at = |point: &[Rat]| -> Result<Vec<Num>, CalcError> {
+        let local: Vec<(String, Value)> = unknown.iter().cloned().zip(point.iter().cloned().map(Value::from)).collect();
+        gaps.iter().map(|g| names.eval(g, &local, 0).and_then(|v| if v.is_plain() { Ok(v.num) } else { Err(CalcError::Domain("Units can't be used here yet")) })).collect()
+    };
+    match straight(&at, n, all.len()) {
+        Some(g) => linear(g?, &unknown),
+        None => curved(names, &gaps, &unknown),
+    }
+}
+
+/// The equations as rows of numbers, if all of them are straight lines.
+#[allow(clippy::type_complexity)]
+fn straight(at: &dyn Fn(&[Rat]) -> Result<Vec<Num>, CalcError>, n: usize, rows: usize) -> Option<Result<Grid, CalcError>> {
+    let mut point = alloc::vec![Rat::zero(); n];
+    let base = at(&point).ok()?;
+    let mut columns = Vec::new();
+    for i in 0..n {
+        point[i] = Rat::one();
+        let v = at(&point).ok()?;
+        point[i] = Rat::zero();
+        columns.push(v.iter().zip(&base).map(|(a, b)| Num::op(Op::Sub, a, b)).collect::<Result<Vec<_>, _>>().ok()?);
+    }
+    // Two far-off places tell a line from anything else.
+    for seed in [7i64, -11] {
+        let far: Vec<Rat> = (0..n as i64).map(|i| Rat::from(seed + i * 5 + i * i)).collect();
+        let real = at(&far).ok()?;
+        for (r, v) in real.iter().enumerate() {
+            let row: Vec<Num> = columns.iter().map(|c| c[r].clone()).collect();
+            let want = Num::op(Op::Add, &base[r], &Grid::dot(&row, &far.iter().cloned().map(Num::Exact).collect::<Vec<_>>()).ok()?).ok()?;
+            if (want.to_f64() - v.to_f64()).abs() > 1e-10 * v.size().max(1.0) || (want.is_exact() && v.is_exact() && want != *v) {
+                return None;
+            }
+        }
+    }
+    let minus = |v: &Num| Num::op(Op::Sub, &Num::Exact(Rat::zero()), v);
+    let mut cells = Vec::new();
+    for r in 0..rows {
+        cells.extend(columns.iter().map(|c| c[r].clone()));
+        cells.push(minus(&base[r]).ok()?);
+    }
+    Some(Grid::new(rows, n + 1, cells))
+}
+
+fn linear(g: Grid, unknown: &[String]) -> Result<Answer, CalcError> {
+    let n = unknown.len();
+    let mut steps = alloc::vec![(format!("As a grid: {}, then the numbers", unknown.join(", ")), g.lines())];
+    let (r, pivots) = g.rref(&mut steps)?;
+    if pivots.contains(&n) {
+        return Ok(Answer::Words(String::from("No answer: they contradict each other")));
+    }
+    let mut out = Vec::new();
+    for (row, &p) in pivots.iter().enumerate() {
+        let mut text = r.at(row, n).short();
+        for free in (p + 1..n).filter(|c| !pivots.contains(c)) {
+            let k = r.at(row, free);
+            if k.size() == 0.0 {
+                continue;
+            }
+            let minus = Num::op(Op::Sub, &Num::Exact(Rat::zero()), k)?;
+            let node = simplify(&bin(Op::Add, if text == "0" { Node::num(0) } else { Node::Name(text) }, mul(Node::from(minus), Node::Name(unknown[free].clone()))));
+            text = node.text();
+        }
+        out.push((unknown[p].clone(), text));
+    }
+    let note = if pivots.len() < n { "Many answers: the rest can be anything." } else { "" };
+    Ok(Answer::Together { solutions: alloc::vec![out], steps, note })
+}
+
+/// Newton's method from many places. As many equations as unknowns, at most 3.
+fn curved(names: &Names, gaps: &[Node], unknown: &[String]) -> Result<Answer, CalcError> {
+    let n = unknown.len();
+    if gaps.len() != n {
+        return Err(CalcError::Say(format!("{n} unknowns need {n} equations")));
+    }
+    if n > 3 {
+        return Err(CalcError::Domain("At most 3 unknowns when they curve"));
+    }
+    let keep: Vec<&str> = unknown.iter().map(String::as_str).collect();
+    let f = gaps.iter().map(|g| Quick::of(names, g, &keep, names.angle)).collect::<Result<Vec<_>, _>>()?;
+    let all = |x: &[f64]| f.iter().map(|q| q.at_all(x)).collect::<Vec<f64>>();
+    let mut found: Vec<Vec<f64>> = Vec::new();
+    for start in 0..72 {
+        // Spread evenly without a pattern, near nothing first.
+        let reach = [2.0, 6.0, 25.0][start % 3];
+        let mut x: Vec<f64> = (0..n).map(|i| (((start * [29, 17, 43][i] + i * 7 + 3) % 72) as f64 / 36.0 - 1.0) * reach).collect();
+        for _ in 0..40 {
+            let y = all(&x);
+            if y.iter().any(|v| !v.is_finite()) {
+                break;
+            }
+            let mut m: Vec<f64> = Vec::new();
+            let mut slopes = Vec::new();
+            for i in 0..n {
+                let h = 1e-6 * x[i].abs().max(1.0);
+                let (mut p, mut q) = (x.clone(), x.clone());
+                p[i] += h;
+                q[i] -= h;
+                slopes.push(all(&p).iter().zip(all(&q)).map(|(a, b)| (a - b) / (2.0 * h)).collect::<Vec<_>>());
+            }
+            for r in 0..n {
+                m.extend(slopes.iter().map(|s| s[r]));
+                m.push(y[r]);
+            }
+            let Some(step) = small_solve(&mut m, n) else { break };
+            x.iter_mut().zip(&step).for_each(|(x, s)| *x -= s);
+            let moved = step.iter().zip(&x).map(|(s, x)| s.abs() / x.abs().max(1.0)).fold(0.0, f64::max);
+            if moved < 1e-13 {
+                break;
+            }
+        }
+        let neat: Vec<f64> = x.iter().map(|v| (v * 1e9).round() / 1e9).collect();
+        let miss = |x: &[f64]| all(x).iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let x = if miss(&neat) <= miss(&x) { neat } else { x };
+        let size = x.iter().map(|v| v.abs()).fold(1.0, f64::max);
+        if miss(&x) < 1e-10 * size && x.iter().all(|v| v.is_finite()) && !found.iter().any(|o| o.iter().zip(&x).all(|(a, b)| (a - b).abs() < 1e-6 * size)) {
+            found.push(x);
+        }
+    }
+    if found.is_empty() {
+        return Err(CalcError::Domain("I couldn't find an answer"));
+    }
+    found.sort_by(|a, b| a.iter().zip(b).map(|(p, q)| p.total_cmp(q)).find(|o| o.is_ne()).unwrap_or(core::cmp::Ordering::Equal));
+    found.truncate(12);
+    let solutions = found.iter().map(|x| unknown.iter().cloned().zip(x.iter().map(|v| format_decimal(*v))).collect()).collect();
+    Ok(Answer::Together { solutions, steps: Vec::new(), note: "Found by searching, so there may be others." })
+}
+
+/// `n` equations as rows of `n + 1` numbers.
+fn small_solve(m: &mut [f64], n: usize) -> Option<Vec<f64>> {
+    let w = n + 1;
+    for c in 0..n {
+        let p = (c..n).max_by(|&a, &b| m[a * w + c].abs().total_cmp(&m[b * w + c].abs()))?;
+        if m[p * w + c].abs() < 1e-300 || !m[p * w + c].is_finite() {
+            return None;
+        }
+        for k in 0..w {
+            m.swap(p * w + k, c * w + k);
+        }
+        for r in (0..n).filter(|r| *r != c) {
+            let k = m[r * w + c] / m[c * w + c];
+            for j in c..w {
+                m[r * w + j] -= k * m[c * w + j];
+            }
+        }
+    }
+    Some((0..n).map(|r| m[r * w + n] / m[r * w + r]).collect())
+}
+
 pub fn solve(names: &Names, a: &Node, b: &Node, x: &str) -> Result<Answer, CalcError> {
     if names.known(x) == Known::Number {
         return Err(CalcError::Say(format!("{x} already has a value")));
@@ -638,34 +922,12 @@ pub fn solve(names: &Names, a: &Node, b: &Node, x: &str) -> Result<Answer, CalcE
         roots.dedup_by(|p, q| p.0 == q.0);
         Ok(Answer::Roots { name: x.into(), roots, note })
     };
-    if let Some(mut p) = polynomial(&node, x) {
-        let mut roots = Vec::new();
+    if let Some(p) = polynomial(&node, x) {
         if p.len() == 1 {
             return Ok(Answer::Words(String::from(if p[0].is_zero() { "Always true" } else { "Never true" })));
         }
-        // Take the neat answers out one at a time; what is left may be a quadratic.
-        while p.len() > 3 {
-            let Some(r) = neat_root(&p) else { break };
-            roots.push((r.text(), r.to_f64()));
-            let mut q = alloc::vec![Rat::zero(); p.len() - 1];
-            let mut carry = Rat::zero();
-            for i in (1..p.len()).rev() {
-                carry = p[i].add(&carry.mul(&r).ok_or(CalcError::Overflow)?).ok_or(CalcError::Overflow)?;
-                q[i - 1] = carry.clone();
-            }
-            p = q;
-        }
-        if p.len() == 2 {
-            if let Some(r) = p[0].neg().div(&p[1]) {
-                roots.push((r.text(), r.to_f64()));
-                return done(roots, "");
-            }
-        } else if p.len() == 3 {
-            if let Some((more, note)) = quadratic(&p) {
-                let real = !roots.is_empty();
-                roots.extend(more.into_iter().filter(|r| !real || !r.1.is_nan()));
-                return done(roots, if real { "" } else { note });
-            }
+        if let Some((roots, note)) = exact_roots(p)? {
+            return done(roots, note);
         }
     }
     let f = Quick::new(names, &node, x, names.angle)?;

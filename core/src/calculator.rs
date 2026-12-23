@@ -14,6 +14,7 @@ use crate::bits::Bits;
 use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::graph::{can_plot, Graph};
+use crate::grid::Sheet;
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
 use crate::rpn::RpnStack;
@@ -22,7 +23,7 @@ use crate::rpn::RpnStack;
 /// 2: names, functions, graphs, and answers in words. A version 1 record still loads.
 pub const STATE_VERSION: u32 = 2;
 /// Longest algebraic input, in characters.
-pub const MAX_INPUT: usize = 120;
+pub const MAX_INPUT: usize = 200;
 /// History entries kept in memory.
 pub const HISTORY_MAX: usize = 60;
 /// History entries persisted.
@@ -57,6 +58,7 @@ pub enum View {
     Graph(alloc::boxed::Box<Graph>),
     Bits(Bits),
     Page(Page),
+    Sheet(Sheet),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,10 +194,26 @@ impl Calculator {
             Some(a @ Answer::Formula { .. }) => return (self.words(a), "D shows the steps".into()),
             Some(a @ (Answer::Words(_) | Answer::Function(_))) => return (self.words(a), String::new()),
             Some(Answer::InBase(v, b)) => return (v.text(*b), v.text(NumberBase::Decimal)),
+            Some(a @ Answer::Together { solutions, note, .. }) => {
+                let more = if solutions.len() > 1 { format!("{} answers: D shows them", solutions.len()) } else { String::from(*note) };
+                return (self.words(a), more);
+            }
+            Some(Answer::Worked { value, .. }) => {
+                let aside = Self::aside(value);
+                return (value.text(self.base), if aside.is_empty() { "D shows the steps".into() } else { aside });
+            }
             Some(Answer::Value(_) | Answer::Named(..)) | None => {}
         }
         let v = &self.names.ans;
         (v.text(self.base), Self::aside(v))
+    }
+
+    /// The last answer when it is a grid, to be drawn as one.
+    pub fn answer_grid(&self) -> Option<&crate::grid::Grid> {
+        match &self.last {
+            None | Some(Answer::Value(_) | Answer::Named(..) | Answer::Worked { .. }) => self.names.ans.num.grid(),
+            _ => None,
+        }
     }
 
     /// A fraction, or how many digits are not on the screen.
@@ -209,10 +227,13 @@ impl Calculator {
         }
     }
 
+    fn pairs(all: &[(String, String)]) -> String { all.iter().map(|(n, v)| format!("{n} = {v}")).collect::<Vec<_>>().join(", ") }
+
     /// An answer on one line.
     fn words(&self, a: &Answer) -> String {
         match a {
-            Answer::Value(v) | Answer::Named(_, v) => v.text(self.base),
+            Answer::Value(v) | Answer::Named(_, v) | Answer::Worked { value: v, .. } => v.text(self.base),
+            Answer::Together { solutions, .. } => solutions.first().map_or(String::new(), |s| Self::pairs(s)),
             Answer::InBase(v, b) => v.text(*b),
             Answer::Roots { name, roots, .. } => {
                 let all: Vec<&str> = roots.iter().map(|r| r.0.as_str()).collect();
@@ -403,6 +424,7 @@ impl Calculator {
             Key::Right if menu.next().is_some() => self.overlay = menu.next().map_or(Overlay::None, Overlay::Menu),
             Key::Left => {
                 self.overlay = Overlay::Menu(match menu {
+                    MenuId::Grids => MenuId::Algebra,
                     MenuId::Algebra => MenuId::Trig,
                     MenuId::Trig => MenuId::Math,
                     m => m,
@@ -605,6 +627,11 @@ impl Calculator {
             MenuAction::Details => self.details(),
             MenuAction::Bits => self.bits(),
             MenuAction::Names => self.list_names(),
+            MenuAction::Sheet => {
+                // The last answer, if it was one and nothing else is being typed.
+                let from = self.names.ans.num.grid().filter(|_| self.input.is_empty());
+                self.view = View::Sheet(Sheet::new(from));
+            }
             MenuAction::ForgetNames => {
                 self.names.numbers.clear();
                 self.names.functions.clear();
@@ -668,10 +695,18 @@ impl Calculator {
         } else {
             self.input.clone()
         };
-        let count = |set: [char; 2]| expr.chars().filter(|c| set.contains(c)).count();
-        for _ in count([')', ']'])..count(['(', '[']) {
-            expr.push(')');
+        let mut open = Vec::new();
+        for ch in expr.chars() {
+            match ch {
+                '(' => open.push(')'),
+                '[' => open.push(']'),
+                ')' | ']' => {
+                    open.pop();
+                }
+                _ => {}
+            }
         }
+        expr.extend(open.into_iter().rev());
         expr
     }
 
@@ -735,6 +770,7 @@ impl Calculator {
         let whole = match &v {
             Num::Exact(r) => r.to_i64().or_else(|| r.top().to_u64().filter(|_| r.is_whole() && !r.is_negative()).map(|v| v as i64)),
             Num::Real(v) => Some(*v as i64).filter(|w| *w as f64 == *v),
+            Num::Grid(_) => None,
         };
         match whole {
             Some(v) => self.view = View::Bits(Bits::new(v)),
@@ -784,6 +820,22 @@ impl Calculator {
                     add("", String::from(*note));
                 }
             }
+            Some(Answer::Worked { value, steps }) => {
+                title = "Step by step".into();
+                steps.iter().for_each(|(what, how)| add(what, how.clone()));
+                add("So the answer is", value.num.grid().map_or_else(|| value.num.short(), |g| g.lines()));
+            }
+            Some(Answer::Together { solutions, steps, note }) => {
+                title = if steps.is_empty() { "Answers".into() } else { "Step by step".into() };
+                steps.iter().for_each(|(what, how)| add(what, how.clone()));
+                for (i, s) in solutions.iter().enumerate() {
+                    let lines: Vec<String> = s.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                    add(&if solutions.len() > 1 { format!("Answer {}", i + 1) } else { "So".into() }, lines.join("\n"));
+                }
+                if !note.is_empty() {
+                    add("", String::from(*note));
+                }
+            }
             _ => about(&self.names.ans, &mut add),
         }
         self.view = View::Page(Page { title, parts, top: 0 });
@@ -820,6 +872,46 @@ impl Calculator {
                     b.key(c);
                 }
                 _ if close => self.view = View::Sums,
+                _ => {}
+            },
+            View::Sheet(s) => match key {
+                Key::F(4) => self.view = View::Sums,
+                Key::F(1) => {
+                    let text = s.text();
+                    self.view = View::Sums;
+                    if self.mode == Mode::Rpn {
+                        self.toggle_mode();
+                    }
+                    if self.input.chars().count() + text.chars().count() > MAX_INPUT {
+                        self.error = Some("Too long to type in: give it a name".into());
+                        // It is worked out here instead, and waits as the last answer.
+                        if self.names.enter(&text).is_ok() {
+                            self.last = None;
+                            self.error = Some("Kept as ans: it was too long for the line".into());
+                        }
+                    } else {
+                        self.alg_insert(&text);
+                    }
+                }
+                Key::F(2) => s.add_col(),
+                Key::F(3) => s.add_row(),
+                Key::Char('X') => s.drop_row(),
+                Key::Char('Y') => s.drop_col(),
+                Key::Char('T') => {
+                    let turned = self.names.answer(&format!("tr({})", s.text()));
+                    if let Ok(Answer::Value(v)) = turned {
+                        *s = Sheet::new(v.num.grid());
+                    }
+                }
+                Key::Up => s.go(-1, 0),
+                Key::Down => s.go(1, 0),
+                Key::Left => s.go(0, -1),
+                Key::Right => s.go(0, 1),
+                Key::Enter | Key::Char(',') => s.next(),
+                Key::Backspace => {
+                    s.cell().pop();
+                }
+                Key::Char(c) if is_expression_char(c) && !matches!(c, ';' | '=' | '[' | ']') && s.cell().len() < 40 => s.cell().push(c),
                 _ => {}
             },
             View::Graph(g) => match key {
@@ -953,6 +1045,19 @@ impl Calculator {
 /// The parts of a number's page.
 fn about(v: &Value, add: &mut dyn FnMut(&str, String)) {
     let n = v.shown_num();
+    if let Num::Grid(g) = &n {
+        add(&format!("{} by {}", g.rows, g.cols), g.lines());
+        let mut none = Vec::new();
+        if g.rows == g.cols && g.rows <= crate::grid::MOST_SIDE {
+            if let Ok(d) = g.det(&mut none) {
+                add("Determinant", d.short());
+            }
+            if let Ok(i) = g.inverse(&mut none) {
+                add("Inverse", i.lines());
+            }
+        }
+        return;
+    }
     let unit = if v.is_plain() { String::new() } else { format!(" {}", v.unit_label()) };
     let Num::Exact(r) = &n else {
         let x = n.to_f64();
@@ -1039,6 +1144,6 @@ fn operand(v: f64) -> String {
 fn is_expression_char(c: char) -> bool {
     c.is_ascii_digit()
         || c.is_ascii_lowercase()
-        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π' | '=' | ',' | ' ')
+        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π' | '=' | ',' | ';' | ' ')
         || Op::from_char(c).is_some()
 }

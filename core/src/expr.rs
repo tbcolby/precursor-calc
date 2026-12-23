@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::big::{Nat, Rat};
+use crate::eval::Num;
 use crate::functions::{CalcError, Func, NumberBase, Op};
 use crate::units::{self, Unit, NONE};
 
@@ -24,6 +25,8 @@ pub enum Node {
     /// One of the built-in functions of one number, or a constant (whose operand is ignored).
     Fun(Func, Box<Node>),
     Call(String, Vec<Node>),
+    /// So many rows of numbers.
+    Grid(usize, Vec<Node>),
     Percent(Box<Node>),
     With(Box<Node>, Unit),
     /// Only at the top, or as something to solve.
@@ -46,19 +49,22 @@ pub enum Line {
     Name(String, Node),
     /// `f(x) = x^2`
     Function(String, Vec<String>, Node),
+    /// `x+y=3, x-y=1`
+    Together(Vec<(Node, Node)>),
 }
 
 /// What a name already stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Known {
     Number,
+    Grid,
     Function,
     No,
 }
 
 /// Functions of more than one number, or of a whole expression.
-pub const CALLS: [&str; 19] =
-    ["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor"];
+pub const CALLS: &[&str] =
+    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick"];
 
 /// Names that can't be given to something else.
 pub fn reserved(name: &str) -> bool {
@@ -76,7 +82,10 @@ enum Tok {
     Bang,
     Open,
     Close,
+    OpenGrid,
+    CloseGrid,
     Comma,
+    Semi,
     Equal,
 }
 
@@ -140,9 +149,12 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
                 }
             }
             '!' => Tok::Bang,
-            '(' | '[' => Tok::Open,
-            ')' | ']' => Tok::Close,
+            '(' => Tok::Open,
+            ')' => Tok::Close,
+            '[' => Tok::OpenGrid,
+            ']' => Tok::CloseGrid,
             ',' => Tok::Comma,
+            ';' => Tok::Semi,
             '=' => Tok::Equal,
             'π' => Tok::Word("pi".into(), spaced),
             c if c.is_ascii_alphabetic() => {
@@ -262,7 +274,7 @@ impl Parser<'_> {
 
     fn starts_operand(&self) -> bool {
         match self.peek() {
-            Some(Tok::Num(_) | Tok::Real(_) | Tok::Open) => true,
+            Some(Tok::Num(_) | Tok::Real(_) | Tok::Open | Tok::OpenGrid) => true,
             Some(Tok::Word(w, _)) => !matches!(w.as_str(), "in" | "to" | "as" | "of"),
             _ => false,
         }
@@ -359,14 +371,51 @@ impl Parser<'_> {
                 self.depth -= 1;
                 if self.eat(&Tok::Close) { Ok(self.unit().map_or(v.clone(), |u| Node::With(Box::new(v), u))) } else { Err(CalcError::Syntax) }
             }
+            Tok::OpenGrid => self.grid(),
             Tok::Word(w, _) => self.name(w),
             _ => Err(CalcError::Syntax),
         }
     }
 
+    /// After a `[`: one thing in brackets, or a grid.
+    fn grid(&mut self) -> Result<Node, CalcError> {
+        self.deeper()?;
+        let (mut cells, mut rows, mut separated) = (Vec::new(), 1, false);
+        loop {
+            cells.push(self.expr()?);
+            let next = self.peek().cloned();
+            self.pos += 1;
+            match next {
+                Some(Tok::Comma) => separated = true,
+                Some(Tok::Semi) => {
+                    separated = true;
+                    rows += 1;
+                }
+                Some(Tok::CloseGrid) => break,
+                _ => return Err(CalcError::Syntax),
+            }
+        }
+        self.depth -= 1;
+        if !separated {
+            return Ok(cells.swap_remove(0));
+        }
+        if cells.len() % rows != 0 {
+            return Err(CalcError::Domain("The rows aren't the same length"));
+        }
+        Ok(Node::Grid(rows, cells))
+    }
+
     fn name(&mut self, w: String) -> Result<Node, CalcError> {
         let known = self.known(&w);
-        if known == Known::Number {
+        if known == Known::Grid && self.eat(&Tok::OpenGrid) {
+            // a[2,1]
+            let mut args = alloc::vec![Node::Name(w), self.expr()?];
+            if self.eat(&Tok::Comma) {
+                args.push(self.expr()?);
+            }
+            return if self.eat(&Tok::CloseGrid) { Ok(Node::Call("pick".into(), args)) } else { Err(CalcError::Syntax) };
+        }
+        if matches!(known, Known::Number | Known::Grid) {
             return Ok(Node::Name(w));
         }
         if let Some(f) = Func::from_name(&w) {
@@ -394,7 +443,7 @@ impl Parser<'_> {
     fn function(&mut self, f: Func) -> Result<Node, CalcError> {
         let arg = if f.is_constant() {
             Node::Num(Rat::zero())
-        } else if self.peek() == Some(&Tok::Open) {
+        } else if matches!(self.peek(), Some(Tok::Open | Tok::OpenGrid)) {
             // The bracket and nothing more: sin(30)^2 is the square of a sine.
             self.primary()?
         } else {
@@ -442,7 +491,7 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
         p.pos = at;
         p.params = params.clone();
         Line::Function(name, params, p.expr()?)
-    } else if let (Some(Tok::Word(name, _)), Some(Tok::Equal)) = (p.toks.first().cloned(), p.toks.get(1)) {
+    } else if let (Some(Tok::Word(name, _)), Some(Tok::Equal), true) = (p.toks.first().cloned(), p.toks.get(1), p.toks.iter().filter(|t| **t == Tok::Equal).count() == 1) {
         if reserved(&name) {
             return Err(CalcError::Domain("That name is taken"));
         }
@@ -453,7 +502,21 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
     } else {
         let v = p.expr()?;
         if p.eat(&Tok::Equal) {
-            Line::Equation(v, p.expr()?)
+            let first = (v, p.expr()?);
+            let mut all = alloc::vec![first];
+            while p.eat(&Tok::Comma) || p.eat(&Tok::Semi) {
+                let a = p.expr()?;
+                if !p.eat(&Tok::Equal) {
+                    return Err(CalcError::Syntax);
+                }
+                all.push((a, p.expr()?));
+            }
+            if all.len() > 1 {
+                Line::Together(all)
+            } else {
+                let (a, b) = all.swap_remove(0);
+                Line::Equation(a, b)
+            }
         } else if matches!(p.word(0), Some("in" | "to" | "as")) {
             p.pos += 1;
             let base = match p.word(0) {
@@ -477,47 +540,61 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
     if p.pos == p.toks.len() { Ok(line) } else { Err(CalcError::Syntax) }
 }
 
+impl From<Num> for Node {
+    fn from(n: Num) -> Node {
+        match n {
+            Num::Exact(r) => Node::Num(r),
+            Num::Real(v) => Node::Real(v),
+            Num::Grid(g) => Node::Grid(g.rows, g.cells.into_iter().map(Node::from).collect()),
+        }
+    }
+}
+
 impl Node {
     pub fn num(v: i64) -> Node { Node::Num(Rat::from(v)) }
 
-    /// Whether `name` is anywhere in it.
-    pub fn has(&self, name: &str) -> bool {
+    /// What it is made of, from left to right.
+    pub fn parts(&self) -> Vec<&Node> {
         match self {
-            Node::Num(_) | Node::Real(_) => false,
-            Node::Name(n) => n == name,
-            Node::Neg(a) | Node::Fun(_, a) | Node::Percent(a) | Node::With(a, _) => a.has(name),
-            Node::Bin(_, a, b) | Node::Equal(a, b) => a.has(name) || b.has(name),
-            Node::Call(_, args) => args.iter().any(|a| a.has(name)),
+            Node::Num(_) | Node::Real(_) | Node::Name(_) => Vec::new(),
+            Node::Neg(a) | Node::Fun(_, a) | Node::Percent(a) | Node::With(a, _) => alloc::vec![a],
+            Node::Bin(_, a, b) | Node::Equal(a, b) => alloc::vec![a, b],
+            Node::Call(_, args) | Node::Grid(_, args) => args.iter().collect(),
         }
     }
 
+    /// The same thing made of other parts.
+    pub fn map(&self, f: &mut dyn FnMut(&Node) -> Result<Node, CalcError>) -> Result<Node, CalcError> {
+        let mut go = |n: &Node| f(n).map(Box::new);
+        Ok(match self {
+            Node::Num(_) | Node::Real(_) | Node::Name(_) => self.clone(),
+            Node::Neg(a) => Node::Neg(go(a)?),
+            Node::Fun(k, a) => Node::Fun(*k, go(a)?),
+            Node::Percent(a) => Node::Percent(go(a)?),
+            Node::With(a, u) => Node::With(go(a)?, u.clone()),
+            Node::Bin(op, a, b) => Node::Bin(*op, go(a)?, go(b)?),
+            Node::Equal(a, b) => Node::Equal(go(a)?, go(b)?),
+            Node::Call(n, args) => Node::Call(n.clone(), args.iter().map(f).collect::<Result<_, _>>()?),
+            Node::Grid(rows, args) => Node::Grid(*rows, args.iter().map(f).collect::<Result<_, _>>()?),
+        })
+    }
+
+    /// Whether `name` is anywhere in it.
+    pub fn has(&self, name: &str) -> bool { matches!(self, Node::Name(n) if n == name) || self.parts().iter().any(|p| p.has(name)) }
+
     /// Every name in it, in order.
     pub fn names(&self, out: &mut Vec<String>) {
-        match self {
-            Node::Num(_) | Node::Real(_) => {}
-            Node::Name(n) => {
-                if !out.contains(n) {
-                    out.push(n.clone());
-                }
+        if let Node::Name(n) = self {
+            if !out.contains(n) {
+                out.push(n.clone());
             }
-            Node::Neg(a) | Node::Fun(_, a) | Node::Percent(a) | Node::With(a, _) => a.names(out),
-            Node::Bin(_, a, b) | Node::Equal(a, b) => {
-                a.names(out);
-                b.names(out);
-            }
-            Node::Call(_, args) => args.iter().for_each(|a| a.names(out)),
         }
+        self.parts().iter().for_each(|p| p.names(out));
     }
 
     /// Whether an angle matters to it.
     pub fn has_angle(&self) -> bool {
-        match self {
-            Node::Num(_) | Node::Real(_) | Node::Name(_) => false,
-            Node::Fun(Func::Sin | Func::Cos | Func::Tan | Func::Asin | Func::Acos | Func::Atan, _) => true,
-            Node::Neg(a) | Node::Fun(_, a) | Node::Percent(a) | Node::With(a, _) => a.has_angle(),
-            Node::Bin(_, a, b) | Node::Equal(a, b) => a.has_angle() || b.has_angle(),
-            Node::Call(_, args) => args.iter().any(Node::has_angle),
-        }
+        matches!(self, Node::Fun(Func::Sin | Func::Cos | Func::Tan | Func::Asin | Func::Acos | Func::Atan, _)) || self.parts().iter().any(|p| p.has_angle())
     }
 
     /// How tightly it holds together: 1 sum, 2 product, 3 sign, 4 power, 5 a thing on its own.
@@ -580,6 +657,11 @@ impl Node {
             Node::Call(name, args) => {
                 let args: Vec<String> = args.iter().map(Node::text).collect();
                 format!("{name}({})", args.join(","))
+            }
+            Node::Grid(rows, cells) => {
+                let cols = cells.len() / rows;
+                let rows: Vec<String> = cells.chunks(cols).map(|r| r.iter().map(Node::text).collect::<Vec<_>>().join(",")).collect();
+                format!("[{}]", rows.join(";"))
             }
             Node::Percent(a) => format!("{}%", a.within(5)),
             Node::With(a, u) => format!("{} {}", a.within(5), u.label),

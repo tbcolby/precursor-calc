@@ -22,6 +22,7 @@ pub mod expr;
 pub mod format;
 pub mod functions;
 pub mod graph;
+pub mod grid;
 pub mod menu;
 pub mod parser;
 pub mod rpn;

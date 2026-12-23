@@ -11,6 +11,8 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Solving**: `x^2=2x+1` gives `1 - sqrt(2), 1 + sqrt(2)`. Polynomials with fraction answers and all quadratics are exact, complex answers included. Anything else is searched for between -1000000 and 1000000, and the screen says that there may be others.
 - **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
 - **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
+- **Grids** (F3 `g` fills one in): `[1,2;3,4]`, exact. `det inv tr rref rank trace dot cross norm eig id`, powers, `a[2,1]` for one number. `D` shows each row operation.
+- **Several equations**: `2x+3y=7, x-y=1/2` is exact, with the elimination step by step. Ones that curve, such as `x^2+y^2=25, x+y=7`, are searched for.
 - **Names**: `r=4`, `f(x)=x^2-2`. They are kept. F3 `n` lists them and F3 `f` forgets them.
 - **Percentages**: `80+15%` is 92, `15% of 80` is 12. With a number after it, `%` is the remainder: `17%5`.
 - **Whole numbers**: `gcd lcm ncr npr mod factor prime`, `and or xor`, `0xff`, `0b1010`, `255 in hex`, and a screen of bits to flip (`P`).
@@ -42,7 +44,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `M` / `A` / `B` | Toggle ALG/RPN / cycle angle mode / cycle display base |
 | | `S` then `0-9` | Store ans (ALG) or X (RPN) in a register |
 | | `K` then `0-9` | Recall a register (the prompt lists their values) |
-| | F1 | Functions, three pages: F1 again or → turns the page |
+| | F1 | Functions, four pages: F1 again or → turns the page |
 | | F2 | Graph |
 | | F3 | More |
 | | F4 | Leave the app (it stays running; state is saved if it changed) |
@@ -61,6 +63,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | ↑ ↓ | Another curve |
 | | `+` `-` `f` | Closer, further, fit |
 | | `r m x a s t d` | Root, peak, meeting, area, slope, table, drop this curve |
+| Grid | arrows, Enter | Move, next cell |
+| | F2 F3 / `X` `Y` / `T` | Add a column, a row / remove a row, a column / turn it on its side |
+| | F1 | Done: puts it in the line |
 | Bits | Space, arrows | Flip, move |
 | | `w n - l r o b c` | Width, not, minus, shifts, rotate, swap bytes, clear |
 | | Enter | Use as the answer |
@@ -82,7 +87,7 @@ In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1
 ## Limitations
 
 - RPN works in rounded numbers.
-- No matrices, statistics or programs yet. Integrals are numbers, not formulas.
+- No statistics or programs yet. Integrals are numbers, not formulas.
 - One unknown at a time. Units can't be used in graphs or equations with an unknown.
 - RPN constants and stack moves are not printed on the tape.
 
@@ -104,6 +109,7 @@ core/src/big.rs         whole numbers of any length, fractions, pi
 core/src/expr.rs        what was typed, as a tree
 core/src/eval.rs        exact evaluation, names, units
 core/src/calculus.rs    solving, derivatives, areas
+core/src/grid.rs        matrices and the grid editor
 core/src/graph.rs       curves and the places worth stopping at
 core/src/bits.rs        the bit view
 core/src/units.rs       units, all with exact factors

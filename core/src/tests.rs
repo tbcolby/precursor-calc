@@ -63,6 +63,7 @@ fn function_keys_are_real_codes() {
     c.on_key(Key::Right);
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Algebra));
     c.on_key(Key::F(1));
+    c.on_key(Key::F(1));
     assert_eq!(c.overlay(), Overlay::None, "and closes after the last");
     c.on_key(Key::F(3));
     c.on_key(Key::Backspace);
@@ -562,23 +563,31 @@ fn equals_and_spaces_are_typed() {
 
 #[test]
 fn random_keys_on_every_screen() {
-    let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSM".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
+    let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 4];
+    let mut seen = [0; 5];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
             for _ in 0..3 {
                 c.on_key(Key::Backspace);
             }
+            for _ in 0..2 {
+                c.on_key(Key::F(4));
+            }
             press(&mut c, "CC");
-            press(&mut c, ["x^2-2", "1/x", "sin(x)"][i / 300 % 3]);
-            c.on_key(Key::F(2));
+            if i % 1200 == 0 {
+                c.on_key(Key::F(3));
+                press(&mut c, "g");
+            } else {
+                press(&mut c, ["x^2-2", "1/x", "sin(x)"][i / 300 % 3]);
+                c.on_key(Key::F(2));
+            }
         }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         c.on_key(all[(seed >> 33) as usize % all.len()]);
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3 }] += 1;
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
@@ -589,4 +598,38 @@ fn random_keys_on_every_screen() {
         }
     }
     assert!(seen.iter().all(|n| *n > 100), "{seen:?}");
+}
+
+#[test]
+fn a_grid_is_filled_in_and_used() {
+    let mut c = Calculator::new();
+    press(&mut c, "a=");
+    c.on_key(Key::F(3));
+    press(&mut c, "g1\r2\r3\r1/2");
+    let View::Sheet(s) = c.view() else { panic!() };
+    assert_eq!(s.text(), "[1,2;3,1/2]");
+    c.on_key(Key::F(1));
+    assert_eq!(c.input(), "a=[1,2;3,1/2]");
+    press(&mut c, "\rinv(a)\rD");
+    let View::Page(p) = c.view() else { panic!() };
+    assert_eq!(p.title, "Step by step");
+    assert!(p.parts.len() > 3, "{:?}", p.parts);
+    // Rows and columns come and go.
+    let mut c = Calculator::new();
+    c.on_key(Key::F(3));
+    press(&mut c, "g1\r2\r3\r4\r5\r6\r\r");
+    let View::Sheet(s) = c.view() else { panic!() };
+    assert_eq!((s.rows(), s.text().as_str()), (4, "[1,2;3,4;5,6]"), "an empty row at the end doesn't count");
+    press(&mut c, "T");
+    let View::Sheet(s) = c.view() else { panic!() };
+    assert_eq!(s.text(), "[1,3,5;2,4,6]");
+    press(&mut c, "Y");
+    let View::Sheet(s) = c.view() else { panic!() };
+    assert_eq!(s.text(), "[3,5;4,6]");
+}
+
+#[test]
+fn brackets_close_in_their_own_order() {
+    assert_eq!(alg("det([1,2;3,4").answer().0, "-2");
+    assert_eq!(alg("2*(3+[1+1").answer().0, "10");
 }

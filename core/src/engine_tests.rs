@@ -25,6 +25,8 @@ fn say(a: &Answer) -> String {
         Answer::Roots { roots, .. } => roots.iter().map(|r| r.0.clone()).collect::<Vec<_>>().join(" | "),
         Answer::Formula { node, .. } => node.text(),
         Answer::Words(w) => w.clone(),
+        Answer::Worked { value: v, .. } => v.fraction().unwrap_or(v.text(NumberBase::Decimal)),
+        Answer::Together { solutions, .. } => solutions.iter().map(|s| s.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | "),
         Answer::Named(n, v) => format!("{n}={}", v.text(NumberBase::Decimal)),
         Answer::Function(f) => f.clone(),
     }
@@ -290,8 +292,8 @@ fn primes_and_factors() {
 /// Whatever is typed, there is an answer or a reason, and never a crash.
 #[test]
 fn nonsense_never_crashes() {
-    const BITS: [&str; 44] = [
-        "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
+    const BITS: &[&str] = &[
+        "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
         "c", "ans", "pi", "1e300", "0x", "gcd(", "ncr(", "of", "log2", "root(", "mod(", "ln(", "f(x)=",
     ];
     let mut dice = Dice(5);
@@ -301,7 +303,8 @@ fn nonsense_never_crashes() {
         let line: String = (0..len).map(|_| BITS[dice.roll(BITS.len())]).collect();
         match n.enter(&line) {
             Ok(Answer::Value(v) | Answer::Named(_, v)) => {
-                assert!(v.num.exact().is_some() || v.num.to_f64().is_finite(), "{line}");
+                let fine = |n: &crate::eval::Num| n.is_exact() || n.to_f64().is_finite();
+                assert!(v.num.grid().map_or(fine(&v.num), |g| g.cells.iter().all(fine)), "{line}");
                 for b in [NumberBase::Decimal, NumberBase::Hexadecimal] {
                     assert!(!v.text(b).contains("NaN"), "{line}");
                 }
@@ -313,4 +316,94 @@ fn nonsense_never_crashes() {
     let deep = "(".repeat(150) + "1" + &")".repeat(150);
     assert_eq!(ask(&[&deep]), "! Too deep to follow");
     assert_eq!(ask(&[&"-".repeat(200)]), "! Too deep to follow");
+}
+
+// ---- 0.5: grids and several equations ----
+
+#[test]
+fn grids() {
+    table(&[
+        ("[1,2;3,4]", "[1, 2; 3, 4]"),
+        ("[1,2;3,4]*[1;1]", "[3; 7]"),
+        ("det([1,2;3,4])", "-2"),
+        ("inv([1,2;3,4])", "[-2, 1; 1.5, -0.5]"),
+        ("[1,2;3,4]^-1*[1,2;3,4]", "[1, 0; 0, 1]"),
+        ("[1,1;1,0]^90", "[4660046610375530309, 2880067194370816120; 2880067194370816120, 1779979416004714189]"),
+        ("[1,2;2,4]^-1", "! It has no inverse: its determinant is 0"),
+        ("[1,2;3]", "! The rows aren't the same length"),
+        ("[1,2]+[1,2,3]", "! 1 by 2 and 1 by 3 don't match"),
+        ("[1,2,3]*[1,2]", "! 1 by 3 times 1 by 2 doesn't fit"),
+        ("tr([1,2;3,4])", "[1, 3; 2, 4]"),
+        ("rref([1,2,3;4,5,6])", "[1, 0, -1; 0, 1, 2]"),
+        ("rank([1,2;2,4])", "1"),
+        ("trace([1,2;3,4])", "5"),
+        ("dot([1,2,3],[4,5,6])", "32"),
+        ("cross([1,0,0],[0,1,0])", "[0, 0, 1]"),
+        ("norm([3,4])", "5"),
+        ("2*[1/3,1/2]", "[2/3, 1]"),
+        ("[1,2,3]^2", "[1, 4, 9]"),
+        ("sqrt([4,9])", "[2, 3]"),
+        ("max([3,9,2])", "9"),
+        ("sum([1,2,3])", "6"),
+        ("[1+2]*3", "9"),
+        ("eig([2,1;1,2])", "value=1 vector=[-1; 1] | value=3 vector=[1; 1]"),
+        ("eig([0,1;1,1])", "value=1/2 - sqrt(5)/2 | value=1/2 + sqrt(5)/2"),
+        ("[1,2;3,4]+1", "! A number and a grid don't add"),
+        ("[1,[2,3]]", "! A grid can't hold a grid"),
+    ]);
+    assert_eq!(ask(&["a=[1,2;3,4]", "a[2,1]"]), "3");
+    assert_eq!(ask(&["a=[1,2;3,4]", "a[2]"]), "[3, 4]");
+    assert_eq!(ask(&["a=[1,2;3,4]", "a[3,1]"]), "! There is nothing at that place");
+    assert_eq!(ask(&["a=[5,6]", "a[2]a[1]"]), "30");
+}
+
+#[test]
+fn several_equations() {
+    table(&[
+        ("x+y=3, x-y=1", "x=2 y=1"),
+        ("2x+3y=7; x-y=1/2", "x=17/10 y=6/5"),
+        ("a+b+c=6, a-b=0, c=2a", "a=3/2 b=3/2 c=3"),
+        ("x+y=1, x+y=2", "No answer: they contradict each other"),
+        ("x+y=1, 2x+2y=2", "x=1-y"),
+        ("x^2+y^2=25, x+y=7", "x=3 y=4 | x=4 y=3"),
+        ("x*y=6, x+y=5", "x=2 y=3 | x=3 y=2"),
+        ("x^2+y=1", "! Only one unknown at a time: x, y"),
+        ("x^2+y^2=1, x=1, y=2", "! 2 unknowns need 2 equations"),
+    ]);
+}
+
+/// Random grids: the inverse undoes, the determinant multiplies, and
+/// eigenvalues solve what they should.
+#[test]
+fn grids_agree_with_themselves() {
+    use crate::eval::Num;
+    use crate::functions::Op;
+    use crate::grid::Grid;
+    let mut dice = Dice(31);
+    let boxed = |g: &Grid| Num::Grid(Box::new(g.clone()));
+    let mut turned = 0;
+    for i in 0..300 {
+        let n = 1 + i % 5;
+        let mut make = || Grid::new(n, n, (0..n * n).map(|_| Num::Exact(crate::big::Rat::ratio(dice.roll(13) as i64 - 6, 1 + dice.roll(3) as u64))).collect()).unwrap();
+        let (a, b) = (make(), make());
+        let det = |g: &Grid| g.det(&mut Vec::new()).unwrap();
+        let Num::Grid(ab) = Num::op(Op::Mul, &boxed(&a), &boxed(&b)).unwrap() else { panic!() };
+        assert_eq!(det(&ab), Num::op(Op::Mul, &det(&a), &det(&b)).unwrap());
+        assert_eq!(det(&a.transpose()), det(&a));
+        match a.inverse(&mut Vec::new()) {
+            Ok(inv) => {
+                turned += 1;
+                assert_eq!(Num::op(Op::Mul, &boxed(&a), &boxed(&inv)).unwrap(), boxed(&Grid::identity(n)));
+            }
+            Err(_) => assert_eq!(det(&a).to_f64(), 0.0),
+        }
+        for v in a.null_space().unwrap() {
+            let Num::Grid(z) = Num::op(Op::Mul, &boxed(&a), &boxed(&v)).unwrap() else { panic!() };
+            assert!(z.cells.iter().all(|c| c.to_f64() == 0.0));
+        }
+        // The constant term is the determinant, but for its sign.
+        let p = a.characteristic().unwrap();
+        assert_eq!(p[0].to_f64().abs(), det(&a).to_f64().abs());
+    }
+    assert!(turned > 200);
 }

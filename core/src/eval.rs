@@ -9,6 +9,7 @@ use crate::big::{Nat, Rat};
 use crate::calculus;
 use crate::expr::{self, Known, Line, Node, Target};
 use crate::format::{format_decimal, format_number};
+use crate::grid::{Grid, Steps};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::units::{base_label, kind_name, Dim, Unit, NONE};
 
@@ -19,6 +20,7 @@ const DEEPEST: usize = 24;
 pub enum Num {
     Exact(Rat),
     Real(f64),
+    Grid(Box<Grid>),
 }
 
 impl Num {
@@ -26,6 +28,55 @@ impl Num {
         match self {
             Num::Exact(r) => r.to_f64(),
             Num::Real(v) => *v,
+            Num::Grid(_) => f64::NAN,
+        }
+    }
+
+    pub fn grid(&self) -> Option<&Grid> { if let Num::Grid(g) = self { Some(g) } else { None } }
+
+    pub fn is_exact(&self) -> bool { matches!(self, Num::Exact(_)) }
+
+    /// How far from nothing.
+    pub fn size(&self) -> f64 {
+        match self {
+            Num::Exact(r) if r.is_zero() => 0.0,
+            Num::Exact(r) => r.to_f64().abs().max(f64::MIN_POSITIVE),
+            n => n.to_f64().abs(),
+        }
+    }
+
+    /// What dividing by it does to the numbers around it: least for 1 and for short fractions.
+    pub fn cost(&self) -> f64 {
+        match self {
+            Num::Exact(r) => (r.top().bits() + r.bottom().bits()) as f64,
+            n => -n.size(),
+        }
+    }
+
+    /// For a cell: a fraction, or a few digits.
+    pub fn short(&self) -> String {
+        match self {
+            Num::Exact(r) if r.top().bits() + r.bottom().bits() < 40 => r.text(),
+            Num::Grid(g) => g.text(Num::short),
+            n => {
+                let v = n.to_f64();
+                format_decimal(format!("{v:.5e}").parse().unwrap_or(v))
+            }
+        }
+    }
+
+    /// Something to type that gives this back, all of it.
+    pub fn typed(&self) -> String {
+        match self {
+            Num::Exact(r) => r.text(),
+            Num::Real(0.0) => String::from("0"),
+            // With so many digits that it reads back as rounded, not as exactly 9/10.
+            Num::Real(v) => {
+                let s = crate::format::format_exact(*v);
+                let digits = s.split('e').next().unwrap_or("").trim_start_matches(['-', '0', '.']).bytes().filter(u8::is_ascii_digit).count();
+                if s.contains('.') && digits > 15 { s } else { format!("{v:.16e}") }
+            }
+            Num::Grid(g) => g.text(Num::typed),
         }
     }
 
@@ -40,6 +91,9 @@ impl Num {
     }
 
     pub fn op(op: Op, a: &Num, b: &Num) -> Result<Num, CalcError> {
+        if a.grid().is_some() || b.grid().is_some() {
+            return Grid::op(op, a, b);
+        }
         let rounded = || op.evaluate(a.to_f64(), b.to_f64());
         let (Num::Exact(x), Num::Exact(y)) = (a, b) else { return rounded().map(Num::Real) };
         if y.is_zero() && matches!(op, Op::Div | Op::Mod) {
@@ -64,7 +118,10 @@ impl Num {
         )
     }
 
-    fn func(f: Func, a: &Num, angle: AngleMode) -> Result<Num, CalcError> {
+    pub fn func(f: Func, a: &Num, angle: AngleMode) -> Result<Num, CalcError> {
+        if let Num::Grid(g) = a {
+            return Ok(Num::Grid(Box::new(g.map(|c| Num::func(f, c, angle))?)));
+        }
         let rounded = || f.evaluate(a.to_f64(), angle);
         let Num::Exact(x) = a else { return rounded().map(Num::Real) };
         let exact = match f {
@@ -92,10 +149,16 @@ impl Num {
         Num::or(exact, rounded)
     }
 
+    fn fraction(&self) -> Option<String> {
+        let r = self.exact()?;
+        (!r.is_whole() && r.bottom().bits() <= 40 && r.top().bits() <= 60 && r.decimal(8).is_none()).then(|| r.text())
+    }
+
     pub fn is_whole(&self) -> bool {
         match self {
             Num::Exact(r) => r.is_whole(),
             Num::Real(v) => *v == v.trunc(),
+            Num::Grid(_) => false,
         }
     }
 }
@@ -134,7 +197,7 @@ impl Value {
 
     /// The number as it is shown: in its own unit.
     pub fn shown_num(&self) -> Num {
-        let Some(u) = &self.shown else { return self.num.clone() };
+        let Some(u) = self.shown.as_ref().filter(|_| self.num.grid().is_none()) else { return self.num.clone() };
         let exact = self.num.exact().and_then(|r| r.sub(&u.offset)?.div(&u.factor));
         exact.map_or_else(|| Num::Real((self.num.to_f64() - u.offset.to_f64()) / u.factor.to_f64()), Num::Exact)
     }
@@ -149,6 +212,9 @@ impl Value {
     /// Short enough for the big display.
     pub fn text(&self, base: NumberBase) -> String {
         let n = self.shown_num();
+        if let Num::Grid(g) = &n {
+            return g.text(|c| c.fraction().filter(|_| base == NumberBase::Decimal).unwrap_or(Value::from_num(c.clone()).text(base)));
+        }
         let s = match (&n, base) {
             (Num::Exact(r), NumberBase::Decimal) if r.is_whole() && r.top().bits() <= 66 && r.text().len() <= 20 => r.text(),
             _ => format_number(n.to_f64(), base),
@@ -163,24 +229,13 @@ impl Value {
 
     /// The same as a fraction, when that says more than the decimal does.
     pub fn fraction(&self) -> Option<String> {
-        let Num::Exact(r) = self.shown_num() else { return None };
-        if r.is_whole() || r.bottom().bits() > 40 || r.top().bits() > 60 || r.decimal(8).is_some() {
-            return None;
-        }
-        Some(if self.is_plain() { r.text() } else { format!("{} {}", r.text(), self.unit_label()) })
+        let f = self.shown_num().fraction()?;
+        Some(if self.is_plain() { f } else { format!("{f} {}", self.unit_label()) })
     }
 
     /// Something to type that gives this back, all of it.
     pub fn typed(&self) -> String {
-        let n = match self.shown_num() {
-            Num::Exact(r) => r.text(),
-            // With so many digits that it reads back as rounded, not as exactly 9/10.
-            Num::Real(0.0) => String::from("0"),
-            Num::Real(v) => {
-                let s = crate::format::format_exact(v);
-                if s.contains('.') && s.bytes().filter(u8::is_ascii_digit).count() > 17 { s } else { format!("{v:.16e}") }
-            }
-        };
+        let n = self.shown_num().typed();
         let label = self.unit_label();
         match label.strip_prefix("1/") {
             _ if self.is_plain() => n,
@@ -239,6 +294,10 @@ pub enum Answer {
     Formula { node: Node, steps: Vec<(&'static str, String)>, note: &'static str },
     /// Plain words: `true`, `2^3*5`.
     Words(String),
+    /// A number, and how it was reached.
+    Worked { value: Value, steps: Steps },
+    /// Each way to do it: every name and what it is.
+    Together { solutions: Vec<Vec<(String, String)>>, steps: Steps, note: &'static str },
     Named(String, Value),
     Function(String),
 }
@@ -255,8 +314,8 @@ fn whole(v: Value) -> Result<Rat, CalcError> {
 
 impl Names {
     pub fn known(&self, name: &str) -> Known {
-        if name == "ans" || self.numbers.iter().any(|n| n.0 == name) {
-            Known::Number
+        if let Some(v) = self.number(name) {
+            if v.num.grid().is_some() { Known::Grid } else { Known::Number }
         } else if self.functions.iter().any(|f| f.name == name) {
             Known::Function
         } else {
@@ -303,6 +362,7 @@ impl Names {
                         }
                         let same = match (&a.num, &b.num) {
                             (Num::Exact(x), Num::Exact(y)) => x == y,
+                            (Num::Grid(x), Num::Grid(y)) => x == y,
                             (x, y) => Op::Sub.evaluate(x.to_f64(), y.to_f64())? == 0.0,
                         };
                         Ok(Answer::Words(String::from(if same { "true" } else { "false" })))
@@ -311,6 +371,7 @@ impl Names {
                     _ => Err(CalcError::Say(format!("Only one unknown at a time: {}", names.join(", ")))),
                 }
             }
+            Line::Together(all) => calculus::together(self, &all),
             Line::Name(name, node) => {
                 if node.has(&name) && self.known(&name) == Known::No {
                     let x = Node::Name(name.clone());
@@ -333,7 +394,7 @@ impl Names {
     pub fn enter(&mut self, input: &str) -> Result<Answer, CalcError> {
         let answer = self.answer(input)?;
         match &answer {
-            Answer::Value(v) | Answer::InBase(v, _) => self.ans = v.clone(),
+            Answer::Value(v) | Answer::InBase(v, _) | Answer::Worked { value: v, .. } => self.ans = v.clone(),
             Answer::Roots { roots, .. } => {
                 if let Some((text, v)) = roots.first() {
                     self.ans = Rat::parse(text).map_or(Value::from(*v), Value::from);
@@ -354,7 +415,7 @@ impl Names {
                     self.functions.push(Own { name, params, body });
                 }
             }
-            Answer::Formula { .. } | Answer::Words(_) => {}
+            Answer::Formula { .. } | Answer::Words(_) | Answer::Together { .. } => {}
         }
         Ok(answer)
     }
@@ -370,6 +431,22 @@ impl Names {
             ("solve", [a]) => calculus::solve(self, a, &Node::num(0), &self.unknown(node)?),
             ("diff", [a]) => calculus::derivative(self, a, &self.unknown(node)?),
             ("diff", [a, Node::Name(x)]) if self.known(x) == Known::No => calculus::derivative(self, a, x),
+            ("det" | "inv" | "rref", [a]) => {
+                let v = plain(self.value(a)?)?;
+                let g = v.grid().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]"))?;
+                let mut steps = alloc::vec![("Start with".into(), g.lines())];
+                let boxed = |g: Grid| Num::Grid(Box::new(g));
+                let num = match name.as_str() {
+                    "det" => g.det(&mut steps)?,
+                    "inv" => {
+                        steps[0].0 = "Put 1s at its side, and reduce".into();
+                        boxed(g.inverse(&mut steps)?)
+                    }
+                    _ => boxed(g.rref(&mut steps)?.0),
+                };
+                Ok(Answer::Worked { value: Value::from_num(num), steps })
+            }
+            ("eig", [a]) => calculus::eigen(plain(self.value(a)?)?.grid().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]"))?),
             ("factor", [a]) => {
                 let n = whole(self.value(a)?)?;
                 let v = n.top().to_u64().filter(|&v| v > 0).ok_or(CalcError::Domain("Too big to take apart"))?;
@@ -451,6 +528,10 @@ impl Names {
                 };
                 Ok(Value { num: Num::func(*f, &v.num, self.angle)?, dim, shown })
             }
+            Node::Grid(rows, cells) => {
+                let cells = cells.iter().map(|c| plain(go(c)?)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::from_num(Num::Grid(Box::new(Grid::new(*rows, cells.len() / rows, cells)?))))
+            }
             Node::Equal(..) => Err(CalcError::Syntax),
             Node::Call(name, args) => self.call(name, args, local, depth),
         }
@@ -471,8 +552,60 @@ impl Names {
             return self.eval(&f.body, &inner, depth + 1);
         }
         let go = |i: usize| -> Result<Value, CalcError> { self.eval(args.get(i).ok_or(CalcError::Domain("Something is missing in the brackets"))?, local, depth) };
+        let grid = |i: usize| -> Result<Grid, CalcError> { plain(go(i)?)?.grid().cloned().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]")) };
+        let whole_grid = |g: Grid| Value::from_num(Num::Grid(Box::new(g)));
         match name {
+            "det" => grid(0)?.det(&mut Vec::new()).map(Value::from_num),
+            "inv" => match plain(go(0)?)? {
+                Num::Grid(g) => g.inverse(&mut Vec::new()).map(whole_grid),
+                n => Num::op(Op::Div, &Num::Exact(Rat::one()), &n).map(Value::from_num),
+            },
+            "tr" => Ok(whole_grid(grid(0)?.transpose())),
+            "rref" => Ok(whole_grid(grid(0)?.rref(&mut Vec::new())?.0)),
+            "rank" => Ok(Value::from(Rat::from(grid(0)?.rref(&mut Vec::new())?.1.len() as i64))),
+            "trace" => grid(0)?.trace().map(Value::from_num),
+            "id" => match whole(go(0)?)?.to_i64() {
+                Some(n @ 1..=12) => Ok(whole_grid(Grid::identity(n as usize))),
+                _ => Err(CalcError::Domain("At most 12 by 12")),
+            },
+            "dot" | "cross" | "norm" => {
+                let a = grid(0)?;
+                let b = if name == "norm" { a.clone() } else { grid(1)? };
+                if a.cells.len() != b.cells.len() {
+                    return Err(CalcError::Domain("They aren't the same length"));
+                }
+                match (name, &a.cells[..], &b.cells[..]) {
+                    ("cross", [p, q, r], [x, y, z]) => {
+                        let part = |a: &Num, b: &Num, c: &Num, d: &Num| Num::op(Op::Sub, &Num::op(Op::Mul, a, b)?, &Num::op(Op::Mul, c, d)?);
+                        let cells = alloc::vec![part(q, z, r, y)?, part(r, x, p, z)?, part(p, y, q, x)?];
+                        Ok(whole_grid(Grid { cells, ..a }))
+                    }
+                    ("cross", ..) => Err(CalcError::Domain("cross needs three numbers each")),
+                    ("norm", ..) => Num::func(Func::Sqrt, &Grid::dot(&a.cells, &b.cells)?, self.angle).map(Value::from_num),
+                    _ => Grid::dot(&a.cells, &b.cells).map(Value::from_num),
+                }
+            }
+            "pick" => {
+                let g = grid(0)?;
+                let at = |i: usize, most: usize| -> Result<usize, CalcError> { whole(go(i)?)?.to_i64().filter(|k| (1..=most as i64).contains(k)).map(|k| k as usize - 1).ok_or(CalcError::Domain("There is nothing at that place")) };
+                let i = match args.len() {
+                    // One number: along the list, or a whole row.
+                    2 if g.is_list() => at(1, g.cells.len())?,
+                    2 => {
+                        let r = at(1, g.rows)?;
+                        return Ok(whole_grid(Grid::row(g.cells[r * g.cols..][..g.cols].to_vec())?));
+                    }
+                    _ => at(1, g.rows)? * g.cols + at(2, g.cols)?,
+                };
+                Ok(Value::from_num(g.cells[i].clone()))
+            }
+            "eig" => Err(CalcError::Domain("That has to stand on its own")),
             "min" | "max" => {
+                // The numbers in a list count as if each had been given.
+                if let (1, Some(g)) = (args.len(), go(0)?.num.grid()) {
+                    let better = |a: &Num, b: &Num| (a.to_f64() < b.to_f64()) == (name == "min");
+                    return Ok(Value::from_num(g.cells.iter().fold(g.cells[0].clone(), |m, c| if better(c, &m) { c.clone() } else { m })));
+                }
                 let mut best = go(0)?;
                 for i in 1..args.len() {
                     let v = go(i)?;
@@ -557,6 +690,11 @@ impl Names {
                 let v = x.ln() / b.ln();
                 let near = v.round();
                 Ok(Value::from(if (v - near).abs() < 1e-13 * v.abs().max(1.0) && b.powf(near) == x { near } else { v }))
+            }
+            "sum" | "prod" if args.len() == 1 => {
+                let op = if name == "sum" { Op::Add } else { Op::Mul };
+                let g = grid(0)?;
+                g.cells[1..].iter().try_fold(g.cells[0].clone(), |s, c| Num::op(op, &s, c)).map(Value::from_num)
             }
             "sum" | "prod" => {
                 let name_of = |i: usize| if let Some(Node::Name(n)) = args.get(i) { Ok(n.clone()) } else { Err(CalcError::Domain("As in sum(k^2,k,1,10)")) };
