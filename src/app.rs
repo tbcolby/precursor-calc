@@ -61,8 +61,9 @@ impl App {
                 log::error!("couldn't load saved state: {:?}", e);
                 // Keep the bytes and carry on with a clean tape. Without a copy
                 // the old ones stay where they are and nothing is saved.
+                // Bytes that couldn't be read at all may be fine: leave them.
                 let kept = match self.store.read_bytes(KEY) {
-                    Ok(Some(bytes)) => self.store.write_bytes(DAMAGED, &bytes).is_ok(),
+                    Ok(Some(bytes)) if e.kind() == std::io::ErrorKind::InvalidData => self.store.write_bytes(DAMAGED, &bytes).is_ok(),
                     _ => false,
                 };
                 self.read_only = !kept;
