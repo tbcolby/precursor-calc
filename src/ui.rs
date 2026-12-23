@@ -59,7 +59,7 @@ const HELP_ALG: [&str; 11] = [
     "?  find anything      U  take it back",
 ];
 
-const HELP_RPN: [&str; 10] = [
+const HELP_RPN: [&str; 11] = [
     "Numbers first, then what to do with them.",
     "",
     "3 Enter 4 +     adds 3 and 4",
@@ -70,6 +70,7 @@ const HELP_RPN: [&str; 10] = [
     "M  algebra or RPN     C  clear",
     "A  degrees, radians, gradians",
     "B  decimal, hex, octal, binary",
+    "?  find anything      U  take it back",
 ];
 
 /// Label at the left, value right-aligned on the same row.
