@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::algebra;
 use crate::big::{Nat, Rat};
 use crate::calculus;
 use crate::complex;
@@ -497,8 +498,36 @@ impl Names {
             ("solve", [Node::Equal(a, b)]) => calculus::solve(self, a, b, &self.unknown(node)?),
             ("solve", [Node::Equal(a, b), Node::Name(x)]) => calculus::solve(self, a, b, x),
             ("solve", [a]) => calculus::solve(self, a, &Node::num(0), &self.unknown(node)?),
-            ("diff", [a]) => calculus::derivative(self, a, &self.unknown(node)?),
-            ("diff", [a, Node::Name(x)]) if self.known(x) == Known::No => calculus::derivative(self, a, x),
+            ("diff", [a]) => algebra::derivative(self, a, None),
+            ("diff", [a, x @ Node::Name(n)]) if self.known(n) == Known::No => algebra::derivative(self, a, Some(x)),
+            ("int", [a]) => algebra::integral(self, a, None),
+            ("int", [a, x @ Node::Name(n)]) if self.known(n) == Known::No => algebra::integral(self, a, Some(x)),
+            ("int", [f, a, b]) => Ok(algebra::area(self, f, a, b, self.value(node)?)),
+            ("expand", [a]) => algebra::expand(self, a),
+            ("apart", [a]) => algebra::apart(self, a),
+            ("simplify", [a]) => algebra::shorten(self, a),
+            ("taylor", [a, rest @ ..]) if rest.len() < 3 => {
+                let nums = rest.iter().map(|n| plain(self.value(n)?)).collect::<Result<Vec<_>, _>>()?;
+                // One number is how far; two are where, and how far.
+                let (about, most) = match &nums[..] {
+                    [] => (None, 5),
+                    [n] => (None, n.exact().and_then(Rat::to_i64).unwrap_or(-1)),
+                    [a, n, ..] => (Some(a.clone()), n.exact().and_then(Rat::to_i64).unwrap_or(-1)),
+                };
+                if !(0..=20).contains(&most) {
+                    return Err(CalcError::Domain("As in taylor(sin(x),7) or taylor(ln(x),1,4)"));
+                }
+                algebra::taylor(self, a, about, most as usize)
+            }
+            ("limit", [a, rest @ ..]) if matches!(rest.len(), 1 | 2) => {
+                let (x, to) = if let [x, to] = rest { (Some(x), to) } else { (None, &rest[0]) };
+                match to {
+                    Node::Name(n) if n == "inf" => algebra::limit(self, a, x, None, 1.0),
+                    Node::Neg(n) if matches!(&**n, Node::Name(n) if n == "inf") => algebra::limit(self, a, x, None, -1.0),
+                    to => algebra::limit(self, a, x, Some(plain(self.value(to)?)?), 0.0),
+                }
+            }
+            ("factor", [a]) if { let mut all = Vec::new(); a.names(&mut all); all.iter().any(|n| self.known(n) == Known::No) } => algebra::factor(self, a),
             ("det" | "inv" | "rref", [a]) => {
                 let v = plain(self.value(a)?)?;
                 let g = v.grid().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]"))?;
@@ -918,7 +947,7 @@ impl Names {
                 };
                 calculus::at_point(self, name, node, &x, args.len(), &|i| plain(go(i)?))
             }
-            "solve" | "factor" | "prime" => Err(CalcError::Domain("That has to stand on its own")),
+            "solve" | "factor" | "prime" | "expand" | "apart" | "simplify" | "taylor" | "limit" => Err(CalcError::Domain("That has to stand on its own")),
             _ if crate::expr::CALLS.contains(&name) => Err(CalcError::Syntax),
             _ => Err(CalcError::Unknown(name.into())),
         }

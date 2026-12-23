@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+pub mod algebra;
 pub mod big;
 pub mod bits;
 pub mod calculator;

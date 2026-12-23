@@ -268,7 +268,16 @@ pub fn simplify(node: &Node) -> Node {
         }
         Node::Fun(f, a) => {
             let a = simplify(a);
+            // sin(-x) is -sin(x), and cos(-x) is cos(x).
+            if let Some(p) = without_minus(&a) {
+                match f {
+                    Func::Sin | Func::Tan | Func::Asin | Func::Atan | Func::Sinh | Func::Tanh | Func::Asinh | Func::Atanh | Func::Cbrt => return simplify(&Node::Neg(Box::new(fun(*f, p)))),
+                    Func::Cos | Func::Cosh | Func::Abs => return simplify(&fun(*f, p)),
+                    _ => {}
+                }
+            }
             match (f, &a) {
+                (Func::Ln, Node::Bin(Op::Pow, e, x)) if matches!(**e, Node::Fun(Func::E, _)) => (**x).clone(),
                 (Func::Ln, Node::Fun(Func::E, _)) => Node::num(1),
                 (Func::Ln, Node::Num(r)) if r.is_one() => Node::num(0),
                 (Func::Exp, Node::Num(r)) if r.is_zero() => Node::num(1),
@@ -281,6 +290,16 @@ pub fn simplify(node: &Node) -> Node {
             }
         }
         _ => node.clone(),
+    }
+}
+
+/// The same with the other sign, if it starts with a minus.
+fn without_minus(n: &Node) -> Option<Node> {
+    match n {
+        Node::Neg(a) => Some(simplify(a)),
+        Node::Num(r) if r.is_negative() => Some(Node::Num(r.neg())),
+        Node::Bin(op @ (Op::Mul | Op::Div), a, b) => without_minus(a).map(|a| simplify(&bin(*op, a, (**b).clone()))),
+        _ => None,
     }
 }
 
@@ -490,14 +509,7 @@ pub fn differentiate(n: &Node, x: &str, steps: &mut Vec<(&'static str, String)>)
     Ok(d)
 }
 
-const RADIANS: &str = "Angles are in radians.";
-
-pub fn derivative(names: &Names, node: &Node, x: &str) -> Result<Answer, CalcError> {
-    let n = expand(names, node, x, 0)?;
-    let mut steps = Vec::new();
-    let d = differentiate(&n, x, &mut steps)?;
-    Ok(Answer::Formula { node: d, steps, note: if n.has_angle() { RADIANS } else { "" } })
-}
+pub const RADIANS: &str = "Angles are in radians.";
 
 /// `diff(…, at)` and `int(…, from, to)`.
 pub fn at_point(names: &Names, which: &str, node: &Node, x: &str, args: usize, arg: &dyn Fn(usize) -> Result<Num, CalcError>) -> Result<Value, CalcError> {

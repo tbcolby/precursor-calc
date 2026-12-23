@@ -32,10 +32,9 @@ fn say(a: &Answer) -> String {
     }
 }
 
-fn table(rows: &[(&str, &str)]) {
-    for (q, a) in rows {
-        assert_eq!(ask(&[q]), *a, "{q}");
-    }
+fn table(all: &[(&str, &str)]) {
+    let wrong: Vec<String> = all.iter().filter(|(q, a)| ask(&[q]) != *a).map(|(q, a)| format!("{q}: {} not {a}", ask(&[q]))).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -186,7 +185,7 @@ fn derivatives_read_well() {
         ("diff(1/x)", "-(1/x^2)"),
         ("diff(sqrt(x))", "1/(2sqrt(x))"),
         ("diff(x^2,3)", "6"),
-        ("diff(5)", "! There is no unknown in that"),
+        ("diff(5)", "0"),
         ("diff(floor(x))", "! I don't have a rule for that one"),
         ("int(x^2,0,1)", "1/3"),
         ("int(1/x,1,2)", "0.69314718056"),
@@ -293,7 +292,7 @@ fn primes_and_factors() {
 #[test]
 fn nonsense_never_crashes() {
     const BITS: &[&str] = &[
-        "<", ">=", "==", "<>", "mean(", "sd(", "rand(", "randint(", "normcdf(", "binompdf(", "ttest(", "tint(", "chitest(", "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
+        "expand(", "apart(", "simplify(", "taylor(", "limit(", "inf", "<", ">=", "==", "<>", "mean(", "sd(", "rand(", "randint(", "normcdf(", "binompdf(", "ttest(", "tint(", "chitest(", "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
         "c", "ans", "pi", "1e300", "0x", "gcd(", "ncr(", "of", "log2", "root(", "mod(", "ln(", "f(x)=",
     ];
     let mut dice = Dice(5);
@@ -508,5 +507,116 @@ fn questions() {
         ("x+y<3", "! F2 draws where that is so"),
         ("i<2", "! Only plain numbers have an order"),
         ("diff((x<0)*x^2,-3)", "-6"),
+    ]);
+}
+
+// ---- 0.10: algebra ----
+
+#[test]
+fn rewriting() {
+    table(&[
+        ("expand((x+1)^3)", "x^3+3x^2+3x+1"),
+        ("expand((a+b)^2)", "a^2+2a*b+b^2"),
+        ("expand((x-2)(x+2)(x^2+4))", "x^4-16"),
+        ("factor(x^2-5x+6)", "(x-2)*(x-3)"),
+        ("factor(x^4-16)", "(x+2)*(x-2)*(x^2+4)"),
+        ("factor(6x^2+5x-4)", "(3x+4)*(2x-1)"),
+        ("factor(x^4+4)", "(x^2+2x+2)*(x^2-2x+2)"),
+        ("factor(x^3-3x+2)", "(x+2)*(x-1)^2"),
+        ("factor(x^2+1)", "x^2+1"),
+        ("factor(x^2/2-2)", "1/2*(x+2)*(x-2)"),
+        ("factor(360)", "2^3 * 3^2 * 5"),
+        ("apart(1/(x^2-1))", "1/(2*(x-1))-1/(2*(x+1))"),
+        ("simplify(sin(x)^2+cos(x)^2)", "1"),
+        ("simplify((x^2-1)/(x-1))", "x+1"),
+        ("simplify((x+1)^2-x^2-2x)", "1"),
+    ]);
+}
+
+#[test]
+fn integrals_read_well() {
+    table(&[
+        ("int(x^2)", "x^3/3"),
+        ("int(sin(x))", "-cos(x)"),
+        ("int(1/x)", "ln(abs(x))"),
+        ("int(x e^x)", "x*e^x-e^x"),
+        ("int(ln(x))", "x*ln(x)-x"),
+        ("int(1/(x^2+1))", "atan(x)"),
+        ("int(e^(-x^2))", "! I can't find a formula for that one"),
+        ("int(a x^2,x)", "a*x^3/3"),
+        ("int(sin(x)^2)", "x/2-sin(2x)/4"),
+        ("int(ln(x)^2)", "ln(x)^2*x-2ln(x)*x+2x"),
+        ("int(1/(x^2+4x+13))", "atan((x+2)/3)/3"),
+        ("int(x^2,0,3)", "9"),
+        ("int(1/x,1,2)", "0.69314718056"),
+    ]);
+}
+
+/// Every one of these has a formula, and none may be shown that isn't right.
+#[test]
+fn integrals_are_checked() {
+    let mut missed = Vec::new();
+    for f in [
+        "x^5-3x^2+7", "1/(x-2)", "1/(x^2-1)", "1/(x^2+4x+13)", "(x+3)/(x^2+2x+5)", "x^3/(x^2+1)", "1/(x^3+1)", "1/(x^2+1)^2", "(2x+1)/(x^2+1)^3", "1/(x^2-2)", "(x^4+1)/(x(x-1)^2)",
+        "sin(3x+1)", "cos(x)^2", "sin(x)^3", "sin(x)^2*cos(x)^2", "sin(x)*cos(3x)", "tan(x)", "tan(x)^2", "tan(x)^3", "tan(2x)^4", "1/cos(x)^2", "1/cos(x)", "1/sin(x)", "sin(x)^5*cos(x)", "x sin(x)", "x^2 cos(2x)", "x sin(x)^2", "x/cos(x)^2",
+        "e^(3x)", "2^x", "x^3 e^(-x)", "x e^(x^2)", "e^x sin(2x)", "e^(-x)cos(x)", "e^x/(1+e^x)", "exp(x)*x", "(e^x+1)^2", "1/e^x",
+        "x ln(x)", "ln(x)^2", "ln(x)/x", "1/(x ln(x))", "x^2 ln(x)", "log(x)", "ln(x^2+1)", "atan(x)", "x atan(x)", "asin(x)", "atan(2x)",
+        "sqrt(x)", "sqrt(2x+1)", "x sqrt(x^2+1)", "x/sqrt(x^2+1)", "1/sqrt(1-x^2)", "sqrt(1-x^2)", "sqrt(4-x^2)", "1/sqrt(x^2+4)", "sqrt(x^2+1)", "(x+1)/sqrt(x^2+2x+5)", "x sqrt(1-x^2)", "1/sqrt(3-2x-x^2)", "(x+2)/sqrt(4-x^2)", "1/sqrt(x)", "x^(2/3)",
+        "sinh(x)", "tanh(x)", "x cosh(x)", "sin(x)e^(cos(x))", "cos(x)/(1+sin(x)^2)", "sin(x)/(cos(x)^2+3cos(x)+2)", "1/(x(1+ln(x)^2))", "e^x/sqrt(1-e^(2x))", "x^2/(x^6+1)", "atan(x)/(x^2+1)", "x e^x sin(x)", "sqrt(1+e^x)", "1/(1+e^x)", "x sqrt(x+1)", "x/sqrt(2x+3)", "sqrt(x)/(1+x)", "1/(x sqrt(x+4))", "x^2 e^(2x)cos(x)", "x/(x^4+1)", "x cbrt(x-1)", "1/(1+sqrt(x))", "e^(sqrt(x))", "sin(sqrt(x))", "(x+1)^10", "x(x+1)^4", "(sin(x)+cos(x))^2", "pi x^2", "sin(pi x)",
+    ] {
+        let got = ask(&[&format!("int({f})")]);
+        if got.starts_with('!') {
+            missed.push(f);
+            continue;
+        }
+        // And once more from outside: the formula against thin slices.
+        let names = Names { angle: AngleMode::Radians, ..Names::default() };
+        let q = |t: &str| {
+            let crate::expr::Line::Sum(n) = names.parse(t).unwrap() else { panic!("{t}") };
+            Quick::new(&names, &n, "x", AngleMode::Radians).unwrap()
+        };
+        let (f_, g) = (q(f), q(&got));
+        for (a, b) in [(0.2, 0.6), (0.7, 0.95), (2.1, 2.9)] {
+            let want = integrate(&f_, a, b);
+            let have = g.at(b) - g.at(a);
+            if let (Ok(w), true) = (want, have.is_finite()) {
+                assert!((w - have).abs() < 1e-7 * (1.0 + w.abs()), "{f} from {a} to {b}: {have} not {w}, by {got}");
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn series_and_limits() {
+    table(&[
+        ("taylor(sin(x))", "x-x^3/6+x^5/120"),
+        ("taylor(e^x,4)", "1+x+x^2/2+x^3/6+x^4/24"),
+        ("taylor(ln(x),1,3)", "x-1-(x-1)^2/2+(x-1)^3/3"),
+        ("taylor(1/(1-x),3)", "1+x+x^2+x^3"),
+        ("taylor(tan(x),5)", "x+x^3/3+2x^5/15"),
+        ("taylor(sqrt(1+x),2)", "1+x/2-x^2/8"),
+        ("taylor(e^x,1,2)", "e+e*(x-1)+e*(x-1)^2/2"),
+        ("taylor(1/x)", "! It has no such series there"),
+        ("limit(sin(x)/x,0)", "1"),
+        ("limit((1-cos(x))/x^2,0)", "0.5"),
+        ("limit((x^2-1)/(x-1),1)", "2"),
+        ("limit((1+1/x)^x,inf)", "2.71828182846"),
+        ("limit((3x^2+1)/(2x^2-x),inf)", "1.5"),
+        ("limit(sqrt(x^2+x)-x,inf)", "0.5"),
+        ("limit(1/x,0)", "-inf from the left, inf from the right"),
+        ("limit(1/x^2,0)", "inf"),
+        ("limit(abs(x)/x,0)", "-1 from the left, 1 from the right"),
+        ("limit(x^2/e^x,inf)", "0"),
+        ("limit(sin(1/x),0)", "It doesn't settle, as far as I can see"),
+        ("limit(1/x-1/sin(x),0)", "0"),
+        ("limit(e^x,-inf)", "0"),
+        ("limit(ln(x),inf)", "inf"),
+        ("limit(x ln(x),0)", "0"),
+        ("limit(sin(x)/x,inf)", "0"),
+        ("limit(floor(x),2)", "1 from the left, 2 from the right"),
+        ("limit(1/ln(x),inf)", "It doesn't settle, as far as I can see"),
+        ("limit(atan(x),inf)", "pi/2"),
+        ("limit(x^x,0)", "about 1"),
     ]);
 }
