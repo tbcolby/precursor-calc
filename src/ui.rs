@@ -4,7 +4,6 @@
 use core::fmt::Write;
 
 use calc_core::calculator::Overlay;
-use calc_core::format::ellipsize;
 use calc_core::{Calculator, Mode};
 use gam::menu::*;
 use gam::GlyphStyle;
@@ -28,11 +27,59 @@ fn text_right(screen: &Screen, y: isize, style: GlyphStyle, text: &str) {
     screen.gam().post_textview(&mut tv).ok();
 }
 
+/// The main result: as large as fits. Long binary takes two small lines
+/// rather than losing its last digits.
+fn big_value(screen: &Screen, y: isize, value: &str) {
+    let n = value.chars().count();
+    if n <= 20 {
+        text_right(screen, y, GlyphStyle::Large, value);
+    } else if n <= 32 {
+        text_right(screen, y, GlyphStyle::Regular, value);
+    } else {
+        let small = screen.line_height(GlyphStyle::Small) - 2;
+        let first: String = value.chars().take(n - n / 2).collect();
+        let rest: String = value.chars().skip(n - n / 2).collect();
+        text_right(screen, y, GlyphStyle::Small, &first);
+        text_right(screen, y + small, GlyphStyle::Small, &rest);
+    }
+}
+
+/// Shown until there is a tape to show: what to type, and the capital-letter keys.
+const HELP_ALG: [&str; 10] = [
+    "Type a sum and press Enter.",
+    "",
+    "355/113     2^10+24     7!",
+    "sqrt(2)*10     sin(30)     17%5",
+    "*2 carries on from the last answer.",
+    "↑ brings an old sum back.",
+    "",
+    "M  algebra or RPN     C  clear",
+    "A  degrees, radians, gradians",
+    "B  decimal, hex, octal, binary",
+];
+
+const HELP_RPN: [&str; 10] = [
+    "Numbers first, then what to do with them.",
+    "",
+    "3 Enter 4 +     adds 3 and 4",
+    "x  swap X and Y     n  change the sign",
+    "l  take back the last X",
+    "↑ ↓  roll the stack",
+    "",
+    "M  algebra or RPN     C  clear",
+    "A  degrees, radians, gradians",
+    "B  decimal, hex, octal, binary",
+];
+
 /// Label at the left, value right-aligned on the same row.
 fn row(screen: &Screen, y: isize, style: GlyphStyle, label: &str, value: &str) {
     let h = screen.line_height(style);
-    screen.text_in(Point::new(MARGIN, y), Point::new(MARGIN + 40, y + h), GlyphStyle::Small, label);
-    text_right(screen, y, style, value);
+    if style == GlyphStyle::Large {
+        big_value(screen, y, value);
+    } else {
+        text_right(screen, y, style, value);
+    }
+    screen.text_in(Point::new(MARGIN, y), Point::new(MARGIN + 34, y + h), GlyphStyle::Small, label);
 }
 
 pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
@@ -54,14 +101,14 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         Mode::Algebraic => {
             match calc.error() {
                 Some(e) => text_right(screen, y, GlyphStyle::Bold, e),
-                None => text_right(screen, y, GlyphStyle::Large, &calc_core::format::format_number(calc.ans(), calc.base())),
+                None => big_value(screen, y, &calc_core::format::format_number(calc.ans(), calc.base())),
             }
             y -= regular;
             let mut input = String::from(calc.input());
             input.push('_');
             // Show the end of a long expression (where the user is typing).
-            let shown: String = if input.chars().count() > 38 {
-                let skip = input.chars().count() - 37;
+            let shown: String = if input.chars().count() > 34 {
+                let skip = input.chars().count() - 33;
                 core::iter::once('…').chain(input.chars().skip(skip)).collect()
             } else {
                 input
@@ -88,14 +135,20 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
 
     // History tape (algebraic results), newest nearest the display.
     let rows = ((history_floor - top - 2) / small).max(0) as usize;
-    let lines = calc.history_lines(rows);
+    let lines = calc.history_lines(rows, 46);
+    if lines.is_empty() {
+        let help = if calc.mode() == Mode::Rpn { HELP_RPN } else { HELP_ALG };
+        for (i, line) in help.iter().enumerate().take(rows) {
+            screen.text(top + 6 + small * i as isize, GlyphStyle::Small, line);
+        }
+    }
     let mut hy = history_floor - 2 - small * lines.len() as isize;
     for line in &lines {
         screen.text_in(
             Point::new(MARGIN, hy),
             Point::new(screen.size().x - MARGIN, hy + small),
             GlyphStyle::Small,
-            &ellipsize(line, 48),
+            line,
         );
         hy += small;
     }

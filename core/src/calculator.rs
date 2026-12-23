@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use precursor_appkit_core::keys::Key;
 use serde::{Deserialize, Serialize};
 
-use crate::format::{format_decimal, format_number};
+use crate::format::{ellipsize, format_exact, format_number};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
@@ -137,12 +137,20 @@ impl Calculator {
 
     pub fn error(&self) -> Option<&'static str> { self.error }
 
-    /// The `n` most recent history lines, oldest first.
-    pub fn history_lines(&self, n: usize) -> Vec<String> {
+    /// The `n` most recent history lines, oldest first, at most `width`
+    /// characters each. A long expression is cut short, never its result.
+    pub fn history_lines(&self, n: usize, width: usize) -> Vec<String> {
         let start = self.history.len().saturating_sub(n);
         self.history[start..]
             .iter()
-            .map(|h| format!("{} = {}", h.expr, format_number(h.result, self.base)))
+            .map(|h| {
+                let mut result = format_number(h.result, self.base);
+                if result.chars().count() + 9 > width {
+                    result = format_number(h.result, NumberBase::Decimal); // long binary
+                }
+                let room = width.saturating_sub(result.chars().count() + 3).max(6);
+                format!("{} = {}", ellipsize(&h.expr, room), result)
+            })
             .collect()
     }
 
@@ -361,7 +369,7 @@ impl Calculator {
     fn menu_action(&mut self, action: MenuAction) {
         match action {
             MenuAction::Func(f) => match self.mode {
-                Mode::Algebraic => self.alg_insert(f.alg_insert()),
+                Mode::Algebraic => self.alg_function(f),
                 Mode::Rpn => {
                     let r = self.rpn.apply_unary(f, self.angle);
                     self.show(r);
@@ -397,15 +405,39 @@ impl Calculator {
         }
     }
 
+    /// Insert a function chosen from a menu so that it can't fuse with what is
+    /// already typed: 1/x after 5 used to read "51/(", and 10^x "510^(".
+    fn alg_function(&mut self, f: Func) {
+        let last = self.input.trim_end().chars().last();
+        let after_letter = last.is_some_and(|c| c.is_ascii_alphabetic());
+        let after_digit = last.is_some_and(|c| c.is_ascii_digit() || c == '.');
+        let after_operand = after_letter || after_digit || matches!(last, Some(')' | ']' | '!' | 'π'));
+        let text = match f {
+            Func::Reciprocal if after_operand => String::from("^-1"),
+            Func::Exp10 if after_operand => String::from("*10^("),
+            // "2e" followed by a digit would become a power of ten.
+            Func::E if after_letter || after_digit => String::from("*e"),
+            Func::Square | Func::Cube | Func::Factorial => String::from(f.alg_insert()),
+            _ if after_letter => format!("*{}", f.alg_insert()),
+            _ => String::from(f.alg_insert()),
+        };
+        self.alg_insert(&text);
+    }
+
     fn alg_evaluate(&mut self) {
         if self.input.trim().is_empty() {
             return;
         }
-        let expr = if parser::continues_ans(&self.input) {
+        let mut expr = if parser::continues_ans(&self.input) {
             format!("ans{}", self.input.trim_start())
         } else {
             self.input.clone()
         };
+        // Menu functions open a bracket, so closing it at the end is optional.
+        let count = |set: [char; 2]| expr.chars().filter(|c| set.contains(c)).count();
+        for _ in count([')', ']'])..count(['(', '[']) {
+            expr.push(')');
+        }
         match parser::calculate(&expr, self.ans, self.angle) {
             Ok(v) => {
                 self.ans = v;
@@ -461,7 +493,7 @@ impl Calculator {
         let Some(&v) = self.memory.get(r) else { return };
         match self.mode {
             Mode::Algebraic => {
-                let text = format_decimal(v);
+                let text = format_exact(v);
                 let after_number = self.input.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
                 let insert = if v < 0.0 || after_number { format!("({text})") } else { text };
                 self.alg_insert(&insert);

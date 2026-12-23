@@ -6,11 +6,11 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 
 ## Features
 
-- **Algebraic mode**: type an expression, Enter evaluates. Usual precedence; `^` is right-associative; unary minus binds looser than `^` (`-2^2 = -4`) and tighter than `*`. A function applies to the operand right after it (`sin 30+1 = sin(30)+1`, `-sqrt(4)+1 = -1`). Postfix `!`. Implicit multiplication (`2pi`, `2(3)`, `2sqrt(9)`). An expression that starts with `+ * / ^ % !` continues the previous answer (`*2` means `ans*2`); a leading `-` is negation. Scientific literals (`1.5e-3`).
-- **RPN mode**: X, Y, Z, T registers and LASTx with real HP stack lift: ENTER copies X to Y and disables lift, CLx disables lift, operations enable it. `1 ENTER 2 ENTER 3 + +` is 6. EEX and CHS during entry. A failed operation leaves the stack as it was.
+- **Algebraic mode**: type an expression, Enter evaluates. Usual precedence; `^` is right-associative; unary minus binds looser than `^` (`-2^2 = -4`) and tighter than `*`. A function applies to the operand right after it (`sin 30+1 = sin(30)+1`, `-sqrt(4)+1 = -1`, `sin(30)^2 = 0.25`), and `sin30` is `sin 30`. Brackets left open at the end are closed for you. Postfix `!`. Implicit multiplication (`2pi`, `2(3)`, `2sqrt(9)`). An expression that starts with `+ * / ^ % !` continues the previous answer (`*2` means `ans*2`); a leading `-` is negation. Scientific literals (`1.5e-3`).
+- **RPN mode**: X, Y, Z, T registers and LASTx with real HP stack lift: ENTER copies X to Y and disables lift, CLx disables lift, operations (and CHS on a finished number) enable it. `1 ENTER 2 ENTER 3 + +` is 6. EEX and CHS during entry. A failed operation leaves the stack as it was.
 - **Functions** (F-key menus): sqrt, x², x³, 1/x, ln, log, log2, eˣ, 10ˣ, n! (gamma for non-integers), abs, floor, ceil, round, cbrt, sin/cos/tan and inverses, sinh/cosh/tanh, asinh, π, e.
-- **Errors, never crashes**: division by zero, overflow (any non-finite result), domain errors and syntax errors are shown on screen. Exact trig at quarter turns in DEG/GRAD (`sin(180) = 0`); `tan` at a pole is an error.
-- **Display**: up to 12 significant digits (no `12345678.9000000004`), scientific notation from 1e12 and below 1e-4. HEX/OCT/BIN show the integer part: a `~` prefix marks a truncated fraction, values beyond 64-bit show "out of range".
+- **Errors, never crashes**: division by zero, overflow (any non-finite result), domain errors and syntax errors are shown on screen. Exact trig at the usual angles (`sin(180) = 0`, `sin(30) = 0.5`, `tan(45) = 1`); `tan` at a pole is an error.
+- **Display**: up to 12 significant digits (no `12345678.9000000004`; `0.1+0.2-0.3` is 0), scientific notation from 1e12 and below 1e-4. HEX/OCT/BIN show the integer part: a `~` prefix marks a truncated fraction, values beyond 64-bit show "out of range".
 - **Memory** M0–M9, **angle modes** DEG/RAD/GRAD, **display bases** DEC/HEX/OCT/BIN.
 - **History tape** of algebraic results; ↑ ↓ recall earlier expressions into the input line.
 
@@ -45,7 +45,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 
 Menus: **F1 Math** `1` sqrt `2` x² `3` 1/x `4` ln `5` log `6` eˣ `7` 10ˣ `8` n! `9` π `0` e. **F2 Trig** `1-3` sin cos tan `4-6` asin acos atan `7-9` sinh cosh tanh `0` asinh. **F3 More** `1` abs `2` floor `3` ceil `4` round `5` cbrt `6` x³ `7` log2 `8` +/- `9` STO `0` RCL `m` ALG/RPN `a` angle `b` base `c` clear memory `w` overwrite an unreadable save.
 
-In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1/(`), and +/- wraps the whole input in `-( )`.
+In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1/(`, or `^-1` after a number), and +/- wraps the whole input in `-( )`.
 
 ## Storage
 

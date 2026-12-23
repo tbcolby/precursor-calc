@@ -8,12 +8,14 @@
 //! unary   := ('-' | '+') unary | power
 //! power   := postfix ('^' unary)?          right-associative: 2^3^2 = 2^9
 //! postfix := primary '!'*
-//! primary := number | 'ans' | constant | '(' expr ')' | function unary
+//! primary := number | 'ans' | constant | '(' expr ')' | function ('(' expr ')' | unary)
 //! ```
 //!
 //! So unary minus binds looser than `^` (`-2^2 = -4`) and tighter than
 //! `*`, and a function applies to the operand right after it, not to the rest
-//! of the expression (`sin 30+1 = sin(30)+1`, `-sqrt(4)+1 = -1`).
+//! of the expression (`sin 30+1 = sin(30)+1`, `-sqrt(4)+1 = -1`). When that
+//! operand is a bracket, the function takes the bracket and nothing more, so
+//! `sin(30)^2` is the square of a sine and `ln(2)!` a factorial of a log.
 //! Implicit multiplication covers `2pi`, `2(3)`, `(1+1)(2)` and `2sqrt(9)`.
 
 use alloc::vec::Vec;
@@ -88,10 +90,21 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
                     i += 1;
                 }
                 let name: alloc::string::String = chars[start..i].iter().collect::<alloc::string::String>().to_lowercase();
-                out.push(match name.as_str() {
-                    "ans" => Tok::Ans,
-                    n => Tok::Func(Func::from_name(n).ok_or(CalcError::Parse)?),
-                });
+                match name.as_str() {
+                    "ans" => out.push(Tok::Ans),
+                    n => match Func::from_name(n) {
+                        Some(f) => out.push(Tok::Func(f)),
+                        None => {
+                            // "sin30" is sin 30. Not for names that also exist
+                            // with digits (log28: log2 of 8, or log of 28?).
+                            let letters = n.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+                            let f = Func::from_name(&n[..letters]).filter(|_| letters < n.len());
+                            let f = f.filter(|f| !matches!(f, Func::Log | Func::Exp | Func::E));
+                            out.push(Tok::Func(f.ok_or(CalcError::Parse)?));
+                            i = start + letters;
+                        }
+                    },
+                }
             }
             c => match Op::from_char(c) {
                 Some(op) => {
@@ -139,6 +152,9 @@ impl Parser<'_> {
             match self.peek().cloned() {
                 Some(Tok::Op(op @ (Op::Mul | Op::Div | Op::Mod))) => {
                     self.pos += 1;
+                    if op == Op::Mod && !Self::starts_operand(self.peek()) && !matches!(self.peek(), Some(Tok::Op(Op::Sub | Op::Add))) {
+                        return Err(CalcError::Domain("% is remainder, as in 17%5"));
+                    }
                     let rhs = self.unary()?;
                     v = op.evaluate(v, rhs)?;
                 }
@@ -197,7 +213,7 @@ impl Parser<'_> {
             }
             Some(Tok::Func(f)) if f.is_constant() => f.evaluate(0.0, self.angle),
             Some(Tok::Func(f)) => {
-                let arg = self.unary()?;
+                let arg = if self.peek() == Some(&Tok::Open) { self.primary()? } else { self.unary()? };
                 f.evaluate(arg, self.angle)
             }
             _ => Err(CalcError::Syntax),
@@ -269,6 +285,44 @@ mod tests {
         assert!((calc("sin(30)+1").unwrap() - 1.5).abs() < 1e-12);
         assert_eq!(calc("neg(3)+1"), Ok(-2.0));
         assert_eq!(calc("sqrt 16 * 2"), Ok(8.0));
+    }
+
+    #[test]
+    fn a_bracketed_argument_ends_the_function() {
+        // sin(30)^2 was sin(900) = 0, and sq(5)! was sq(120).
+        assert_eq!(calc("sin(30)^2"), Ok(0.25));
+        assert!((calc("sin(20)^2+cos(20)^2").unwrap() - 1.0).abs() < 1e-15);
+        assert_eq!(calc("sqrt(16)!"), Ok(24.0));
+        assert_eq!(calc("abs(-3)^3"), Ok(27.0));
+        assert_eq!(calc("-abs(-3)^2"), Ok(-9.0));
+        // Without brackets the function still takes the whole power.
+        assert_eq!(calc("sqrt 3^4"), Ok(9.0));
+    }
+
+    #[test]
+    fn names_run_into_numbers() {
+        assert_eq!(calc("sin30"), Ok(0.5));
+        assert_eq!(calc("sqrt16+1"), Ok(5.0));
+        assert_eq!(calc("log2(8)"), Ok(3.0));
+        assert_eq!(calc("log10(100)"), Ok(2.0));
+        assert_eq!(calc("log28"), Err(CalcError::Parse), "ambiguous");
+        assert_eq!(calc("exp5"), Err(CalcError::Parse));
+    }
+
+    #[test]
+    fn percent_explains_itself() {
+        assert_eq!(calc("17%5"), Ok(2.0));
+        assert!(matches!(calc("200*15%"), Err(CalcError::Domain(m)) if m.contains("remainder")));
+    }
+
+    #[test]
+    fn subtraction_does_not_leave_float_dust() {
+        assert_eq!(calc("0.1+0.2-0.3"), Ok(0.0));
+        assert_eq!(calc("1.1-1-0.1"), Ok(0.0));
+        assert_eq!(calc("cos(60)-0.5"), Ok(0.0));
+        // Whole numbers are exact, so a difference of one is really one.
+        assert_eq!(calc("9007199254740992-9007199254740991"), Ok(1.0));
+        assert_eq!(calc("1.000000001-1").map(|v| v > 0.0), Ok(true));
     }
 
     #[test]

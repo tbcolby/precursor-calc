@@ -96,6 +96,11 @@ impl RpnStack {
         let e = self.begin_entry();
         if e.chars().count() < MAX_ENTRY {
             e.push(c);
+            // A digit that takes the number out of range is refused. It used
+            // to turn X into 0 without a word.
+            if e.parse::<f64>().is_ok_and(|v| v.is_infinite()) {
+                e.pop();
+            }
         }
         self.sync_x();
     }
@@ -144,6 +149,9 @@ impl RpnStack {
                 if self.stack[0] != 0.0 {
                     self.stack[0] = -self.stack[0];
                 }
+                // As on the HPs: after ENTER, CHS makes X a result, so the
+                // next number pushes it up instead of wiping it out.
+                self.lift = true;
             }
         }
     }
@@ -297,6 +305,25 @@ mod tests {
     }
 
     #[test]
+    fn huge_exponents_are_refused_not_zeroed() {
+        let mut s = RpnStack::new();
+        typed(&mut s, "1e999");
+        assert_eq!(s.entry(), Some("1e99"));
+        assert_eq!(s.x(), 1e99);
+    }
+
+    #[test]
+    fn change_sign_after_enter_keeps_the_result() {
+        // 5 ENTER CHS 3 lost the -5.
+        let mut s = RpnStack::new();
+        typed(&mut s, "5");
+        s.enter();
+        s.change_sign();
+        typed(&mut s, "3");
+        assert_eq!(s.stack(), [3.0, -5.0, 5.0, 0.0]);
+    }
+
+    #[test]
     fn enter_duplicates_and_operation_uses_copy() {
         // 5 ENTER * squares.
         let mut s = RpnStack::new();
@@ -426,11 +453,11 @@ mod tests {
         let mut s = RpnStack::new();
         typed(&mut s, "e6");
         assert_eq!(s.x(), 1e6);
-        // CHS outside entry negates X without touching lift
+        // CHS outside entry negates X, and the result is kept (lift on)
         s.enter();
         s.change_sign();
         assert_eq!(s.stack()[..2], [-1e6, 1e6]);
-        assert!(!s.lift_enabled());
+        assert!(s.lift_enabled());
     }
 
     #[test]

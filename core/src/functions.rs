@@ -157,7 +157,7 @@ impl Func {
             "asinh" => Func::Asinh,
             "acosh" => Func::Acosh,
             "atanh" => Func::Atanh,
-            "log" => Func::Log,
+            "log" | "log10" => Func::Log,
             "ln" => Func::Ln,
             "log2" => Func::Log2,
             "exp" => Func::Exp,
@@ -360,6 +360,26 @@ fn from_radians(x: f64, mode: AngleMode) -> f64 {
     }
 }
 
+/// `r`, the sum or difference of `a` and `b`, with rounding residue dropped:
+/// `0.1+0.2-0.3` is 0, not 5.6e-17. Whole numbers are exact, so theirs stays.
+fn tidy(r: f64, a: f64, b: f64) -> f64 {
+    let whole = a == a.trunc() && b == b.trunc();
+    if !whole && r.abs() <= a.abs().max(b.abs()) * 4.0 * f64::EPSILON {
+        0.0
+    } else {
+        r
+    }
+}
+
+/// `sin` at whole multiples of 30 degrees, which are exactly 0, 1/2 or 1.
+fn exact_sine(deg: f64) -> Option<f64> {
+    let k = deg / 30.0;
+    const T: [Option<f64>; 12] = [
+        Some(0.0), Some(0.5), None, Some(1.0), None, Some(0.5), Some(0.0), Some(-0.5), None, Some(-1.0), None, Some(-0.5),
+    ];
+    if k == k.trunc() { T[k as usize % 12] } else { None }
+}
+
 /// Angle reduced to `[0, full)` and its exact quarter-turn index, if any.
 fn reduce(x: f64, full: f64) -> (f64, Option<u8>) {
     let r = x.rem_euclid(full);
@@ -386,6 +406,7 @@ fn sin(x: f64, angle: AngleMode) -> f64 {
     match angle.full_turn() {
         Some(full) => match reduce(x, full) {
             (_, Some(q)) => [0.0, 1.0, 0.0, -1.0][q as usize],
+            (r, None) if angle == AngleMode::Degrees && exact_sine(r).is_some() => exact_sine(r).unwrap_or(0.0),
             (r, None) => to_radians(r, angle).sin(),
         },
         None => snap(x.sin(), x),
@@ -396,6 +417,7 @@ fn cos(x: f64, angle: AngleMode) -> f64 {
     match angle.full_turn() {
         Some(full) => match reduce(x, full) {
             (_, Some(q)) => [1.0, 0.0, -1.0, 0.0][q as usize],
+            (r, None) if angle == AngleMode::Degrees && exact_sine(r + 90.0).is_some() => exact_sine(r + 90.0).unwrap_or(0.0),
             (r, None) => to_radians(r, angle).cos(),
         },
         None => snap(x.cos(), x),
@@ -407,26 +429,27 @@ fn tan(x: f64, angle: AngleMode) -> Result<f64, CalcError> {
         Some(full) => match reduce(x, full) {
             (_, Some(1)) | (_, Some(3)) => Err(CalcError::Domain("tan undefined here")),
             (_, Some(_)) => Ok(0.0),
+            // Odd multiples of an eighth of a turn are exactly 1 or -1.
+            (r, None) if r * 8.0 % full == 0.0 => Ok(if r * 4.0 % (full * 2.0) < full { 1.0 } else { -1.0 }),
             (r, None) => Ok(to_radians(r, angle).tan()),
         },
         None => {
-            // Reduce modulo the period before testing for a pole.
-            let r = x.rem_euclid(PI);
-            if (r - PI / 2.0).abs() < 1e-12 {
+            // Don't reduce by hand: a rounded pi is off by more with every turn.
+            if snap(x.cos(), x) == 0.0 {
                 Err(CalcError::Domain("tan undefined here"))
             } else {
-                Ok(snap(r.tan(), x))
+                Ok(snap(x.tan(), x))
             }
         }
     }
 }
 
-/// n! for integers up to 170, gamma(n+1) for other non-negative values.
+/// n! for integers up to 170, gamma(n+1) for other values up to about 170.62.
 fn factorial(x: f64) -> Result<f64, CalcError> {
     if x < 0.0 {
         return Err(CalcError::Domain("n! needs n>=0"));
     }
-    if x > 170.0 {
+    if x >= 171.0 {
         return Err(CalcError::Overflow);
     }
     if x == x.floor() {
@@ -464,7 +487,9 @@ fn gamma(x: f64) -> f64 {
             a += c / (x + i as f64);
         }
         let t = x + G + 0.5;
-        (2.0 * PI).sqrt() * t.powf(x + 0.5) * (-t).exp() * a
+        // In two halves: the power alone overflows well before gamma does.
+        let half = t.powf((x + 0.5) / 2.0);
+        (2.0 * PI).sqrt() * half * (-t).exp() * half * a
     }
 }
 
@@ -510,8 +535,8 @@ impl Op {
             return Err(CalcError::Overflow);
         }
         let r = match self {
-            Op::Add => a + b,
-            Op::Sub => a - b,
+            Op::Add => tidy(a + b, a, b),
+            Op::Sub => tidy(a - b, a, b),
             Op::Mul => a * b,
             Op::Div | Op::Mod => {
                 if b == 0.0 {

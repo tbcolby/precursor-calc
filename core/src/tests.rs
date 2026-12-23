@@ -217,7 +217,7 @@ fn history_browse_with_arrows() {
     assert_eq!(c.input(), "1+1");
     press(&mut c, "↓↓");
     assert_eq!(c.input(), "");
-    assert_eq!(c.history_lines(5), ["1+1 = 2", "2+2 = 4"]);
+    assert_eq!(c.history_lines(5, 40), ["1+1 = 2", "2+2 = 4"]);
 }
 
 #[test]
@@ -239,7 +239,7 @@ fn modes_cycle_and_status() {
     assert_eq!(c.status_line(), "ALG RAD HEX");
     press(&mut c, "S0");
     assert_eq!(c.status_line(), "ALG RAD HEX M");
-    assert_eq!(c.history_lines(1), ["255 = 0xFF"]);
+    assert_eq!(c.history_lines(1, 40), ["255 = 0xFF"]);
 }
 
 #[test]
@@ -300,4 +300,56 @@ fn overwrite_request_is_one_shot() {
     press(&mut c, "\u{13}w");
     assert!(c.take_overwrite_request());
     assert!(!c.take_overwrite_request());
+}
+
+// ---- playtest, December 2026 ----
+
+#[test]
+fn menu_functions_never_fuse_with_the_number_before() {
+    // 5 then 1/x read "51/(", 5 then 10^x read "510^(".
+    let run = |keys: &str| {
+        let mut c = Calculator::new();
+        for k in keys.chars() {
+            c.on_key(Key::from_char(k).unwrap());
+        }
+        c.ans()
+    };
+    assert_eq!(run("5\u{11}3\r"), 0.2);
+    assert_eq!(run("5\u{11}72)\r"), 500.0);
+    assert!((run("2\u{11}0\r") - 2.0 * core::f64::consts::E).abs() < 1e-15);
+    assert!((run("pi\u{11}116\r") - 4.0 * core::f64::consts::PI).abs() < 1e-14);
+}
+
+#[test]
+fn open_brackets_close_themselves_at_the_end() {
+    let mut c = Calculator::new();
+    for k in "\u{11}116\r".chars() {
+        c.on_key(Key::from_char(k).unwrap());
+    }
+    assert_eq!((c.ans(), c.error()), (4.0, None));
+    assert_eq!(c.history_lines(1, 40), ["sqrt(16) = 4"]);
+}
+
+#[test]
+fn a_stored_third_times_three_is_one() {
+    let mut c = Calculator::new();
+    for k in "1/3\rS1K1*3\r".chars() {
+        c.on_key(Key::from_char(k).unwrap());
+    }
+    assert_eq!(c.ans(), 1.0);
+}
+
+#[test]
+fn a_long_sum_never_hides_its_result() {
+    let mut c = Calculator::new();
+    for _ in 0..30 {
+        c.on_key(Key::Char('1'));
+        c.on_key(Key::Char('+'));
+    }
+    c.on_key(Key::Char('1'));
+    c.on_key(Key::Enter);
+    let line = &c.history_lines(1, 46)[0];
+    assert!(line.ends_with("… = 31") && line.chars().count() <= 46, "{line}");
+    press(&mut c, "2^52\rBBB");
+    assert_eq!(c.history_lines(1, 46), ["2^52 = 4.50359962737e15"], "53 binary digits don't fit");
 }

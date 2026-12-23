@@ -79,6 +79,10 @@ fn trim_fraction(s: &mut String) {
 fn format_radix(value: f64, radix: u32) -> String {
     // i64 covers [-2^63, 2^63); 2^63 itself is exactly representable as f64.
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    // A whole number missed by a rounding error is whole (28.999999999999996 is 29).
+    let near = value.round();
+    let slip = (value - near).abs();
+    let value = if slip < 1e-3 && slip <= value.abs() * 8.0 * f64::EPSILON { near } else { value };
     let t = value.trunc();
     if !(-LIMIT..LIMIT).contains(&t) {
         return String::from("out of range");
@@ -99,6 +103,19 @@ fn format_radix(value: f64, radix: u32) -> String {
     }
     s.push_str(&digits);
     s
+}
+
+/// Text for typing a stored value back in. Unlike the display it loses
+/// nothing: a stored 1/3 times 3 has to be 1.
+pub fn format_exact(value: f64) -> String {
+    let short = format_decimal(value);
+    if short.parse::<f64>() == Ok(value) {
+        short
+    } else if (SCI_BELOW..SCI_ABOVE).contains(&value.abs()) {
+        format!("{value}")
+    } else {
+        format!("{value:e}")
+    }
 }
 
 /// Shorten to at most `max` characters (char-safe), marking the cut with `…`.
@@ -179,6 +196,22 @@ mod tests {
             "-0x8000000000000000"
         );
         assert_eq!(format_number(9_223_372_036_854_775_808.0, NumberBase::Binary), "out of range");
+    }
+
+    #[test]
+    fn radix_agrees_with_the_decimal_display() {
+        // 0.29*100 is 28.999999999999996: decimal said 29, hex said ~0x1C.
+        assert_eq!(format_number(0.29 * 100.0, NumberBase::Hexadecimal), "0x1D");
+        assert_eq!(format_number(28.99, NumberBase::Hexadecimal), "~0x1C");
+        assert_eq!(format_number(0.1, NumberBase::Hexadecimal), "~0x0");
+    }
+
+    #[test]
+    fn exact_text_round_trips() {
+        for v in [1.0 / 3.0, -2.0 / 3.0, 0.1 + 0.2, 1e300 / 3.0, 5e-324, 42.0, -1.5e-7, 0.0] {
+            assert_eq!(format_exact(v).parse::<f64>(), Ok(v));
+        }
+        assert_eq!(format_exact(0.5), "0.5");
     }
 
     #[test]
