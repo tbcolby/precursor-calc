@@ -101,7 +101,7 @@ pub enum Known {
 
 /// Functions of more than one number, or of a whole expression.
 pub const CALLS: &[&str] =
-    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "expand", "apart", "simplify", "taylor", "limit", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis", "mean", "median", "mode", "sd", "sdp", "var", "varp", "quart", "count", "sort", "corr", "rand", "randint", "randnorm", "ttest", "chitest", "tint", "when"];
+    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "expand", "apart", "simplify", "taylor", "limit", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis", "mean", "median", "mode", "sd", "sdp", "var", "varp", "quart", "count", "sort", "corr", "rand", "randint", "randnorm", "ttest", "chitest", "tint", "when", "payment", "grow", "npv", "irr"];
 
 /// Names that can't be given to something else.
 pub fn reserved(name: &str) -> bool {
@@ -127,7 +127,8 @@ enum Tok {
     Compare(Compare),
 }
 
-fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
+/// The pieces of a line, and where each one starts, in letters.
+fn tokenize(input: &str, starts: &mut Vec<usize>) -> Result<Vec<Tok>, CalcError> {
     let mut out = Vec::new();
     let chars: Vec<char> = input.chars().collect();
     let at = |i: usize| chars.get(i).copied().unwrap_or(' ');
@@ -141,6 +142,7 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
             continue;
         }
         let start = i;
+        starts.push(start);
         i += 1;
         let tok = match c {
             '0' if matches!(at(i), 'x' | 'b' | 'o') && at(i + 1).is_ascii_hexdigit() => {
@@ -464,7 +466,10 @@ impl Parser<'_> {
             }
             Tok::OpenGrid => self.grid(),
             Tok::Word(w, _) => self.name(w),
-            _ => Err(CalcError::Syntax),
+            _ => {
+                self.pos -= 1;
+                Err(CalcError::Syntax)
+            }
         }
     }
 
@@ -573,8 +578,21 @@ impl Parser<'_> {
 }
 
 /// Read one line. `known` says what a name already stands for.
-pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcError> {
-    let mut toks = tokenize(input)?;
+pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcError> { read(input, known, &mut 0) }
+
+/// How many letters of a line can be read before it goes wrong.
+pub fn reads_to(input: &str, known: &dyn Fn(&str) -> Known) -> usize {
+    let mut at = 0;
+    if read(input, known, &mut at).is_ok() { input.chars().count() } else { at }
+}
+
+fn read(input: &str, known: &dyn Fn(&str) -> Known, at: &mut usize) -> Result<Line, CalcError> {
+    let mut starts = Vec::new();
+    let toks = tokenize(input, &mut starts);
+    if toks.is_err() {
+        *at = starts.last().copied().unwrap_or(0);
+    }
+    let mut toks = toks?;
     // "2+2=" asks for the answer.
     if toks.last() == Some(&Tok::Equal) {
         toks.pop();
@@ -584,7 +602,14 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
     }
     let equation = toks.contains(&Tok::Equal);
     let mut p = Parser { toks, pos: 0, known, params: Vec::new(), own: String::new(), equation, depth: 0 };
-    let line = if let Some((name, params, at)) = p.definition() {
+    let line = whole_line(&mut p);
+    let line = if p.pos == p.toks.len() || line.is_err() { line } else { Err(CalcError::Syntax) };
+    *at = starts.get(p.pos).copied().unwrap_or(input.chars().count());
+    line
+}
+
+fn whole_line(p: &mut Parser) -> Result<Line, CalcError> {
+    Ok(if let Some((name, params, at)) = p.definition() {
         if params.iter().any(|p| p != "i" && reserved(p)) {
             return Err(CalcError::Domain("That name is taken"));
         }
@@ -637,8 +662,7 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
         } else {
             Line::Sum(v)
         }
-    };
-    if p.pos == p.toks.len() { Ok(line) } else { Err(CalcError::Syntax) }
+    })
 }
 
 impl From<Num> for Node {

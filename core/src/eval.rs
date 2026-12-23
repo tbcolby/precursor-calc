@@ -17,7 +17,7 @@ use crate::stats;
 use crate::units::{base_label, kind_name, Dim, Unit, NONE};
 
 /// Functions inside functions. More goes round in circles.
-const DEEPEST: usize = 24;
+const DEEPEST: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Num {
@@ -390,7 +390,7 @@ impl Names {
             if v.num.grid().is_some() { Known::Grid } else { Known::Number }
         } else if self.functions.iter().any(|f| f.name == name) {
             Known::Function
-        } else if name == "i" {
+        } else if name == "i" || crate::guide::nature(name).is_some() {
             Known::Number
         } else {
             Known::No
@@ -592,16 +592,54 @@ impl Names {
 
     pub fn value(&self, node: &Node) -> Result<Value, CalcError> { self.eval(node, &[], 0) }
 
+    /// Small on purpose, like the pieces it calls: functions that call themselves go
+    /// through here again and again, and the device gives an app 128 KB of stack.
     pub fn eval(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
-        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
+            Node::Num(_) | Node::Real(_) | Node::Name(_) => self.leaf(node, local),
+            Node::Bin(..) => self.two(node, local, depth),
+            Node::Call(name, args) => self.call(name, args, local, depth),
+            Node::Compare(..) => self.compared(node, local, depth),
+            Node::Fun(..) => self.one(node, local, depth),
+            Node::Equal(..) => Err(CalcError::Syntax),
+            Node::Neg(_) => self.less(node, local, depth),
+            Node::Percent(_) | Node::With(..) | Node::Grid(..) => self.other(node, local, depth),
+        }
+    }
+
+    #[inline(never)]
+    fn leaf(&self, node: &Node, local: &[(String, Value)]) -> Result<Value, CalcError> {
         match node {
             Node::Num(r) => Ok(Value::from(r.clone())),
             Node::Real(v) => Ok(Value::from(*v)),
             Node::Name(n) => match local.iter().rev().find(|l| l.0 == *n).map(|l| &l.1).or_else(|| self.number(n)) {
                 Some(v) => Ok(v.clone()),
                 None if n == "i" => Ok(Value::from_num(complex::make(Num::Exact(Rat::zero()), Num::Exact(Rat::one())))),
-                None => Err(CalcError::Unknown(n.clone())),
+                None => match crate::guide::nature(n) {
+                    Some(line) => self.nature(&line),
+                    None => Err(CalcError::Unknown(n.clone())),
+                },
             },
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    /// Something nature decided.
+    #[inline(never)]
+    fn nature(&self, line: &str) -> Result<Value, CalcError> {
+        match expr::parse(line, &|_| Known::No)? {
+            Line::Sum(n) => {
+                let v = self.eval(&n, &[], 0)?;
+                Ok(Value { shown: v.shown.filter(|u| u.factor.is_one()), ..v })
+            }
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    #[inline(never)]
+    fn less(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
             Node::Neg(a) => {
                 let v = go(a)?;
                 if is_reading(&v) && matches!(**a, Node::With(..)) {
@@ -612,12 +650,14 @@ impl Names {
                 }
                 Ok(Value { num: Num::func(Func::Negate, &v.num, self.angle)?, ..v })
             }
-            Node::Percent(a) => Ok(Value::from_num(Num::op(Op::Div, &plain(go(a)?)?, &Num::Exact(Rat::from(100)))?)),
-            Node::With(a, u) => {
-                let n = plain(go(a)?)?;
-                let n = Num::op(Op::Mul, &n, &Num::Exact(u.factor.clone()))?;
-                Ok(Value { num: Num::op(Op::Add, &n, &Num::Exact(u.offset.clone()))?, dim: u.dim, shown: Some(u.clone()) })
-            }
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    #[inline(never)]
+    fn two(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
             Node::Bin(op, a, b) => {
                 let x = go(a)?;
                 // 80+15% is 92.
@@ -627,6 +667,14 @@ impl Names {
                 }
                 binary(*op, x, go(b)?)
             }
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    #[inline(never)]
+    fn one(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
             Node::Fun(f, a) => {
                 let v = go(a)?;
                 let twice = |k: i8| v.dim.map(|d| d.saturating_mul(k));
@@ -648,11 +696,14 @@ impl Names {
                 };
                 Ok(Value { num: Num::func(*f, &v.num, self.angle)?, dim, shown })
             }
-            Node::Grid(rows, cells) => {
-                let cells = cells.iter().map(|c| plain(go(c)?)).collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::from_num(Num::Grid(Box::new(Grid::new(*rows, cells.len() / rows, cells)?))))
-            }
-            Node::Equal(..) => Err(CalcError::Syntax),
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    #[inline(never)]
+    fn compared(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
             Node::Compare(c, a, b) => {
                 let (a, b) = (go(a)?, go(b)?);
                 if a.dim != b.dim {
@@ -671,7 +722,25 @@ impl Names {
                 };
                 Ok(Value::from(Rat::from(c.holds(order) as i64)))
             }
-            Node::Call(name, args) => self.call(name, args, local, depth),
+            _ => Err(CalcError::Syntax),
+        }
+    }
+
+    #[inline(never)]
+    fn other(&self, node: &Node, local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let go = |n: &Node| self.eval(n, local, depth);
+        match node {
+            Node::Percent(a) => Ok(Value::from_num(Num::op(Op::Div, &plain(go(a)?)?, &Num::Exact(Rat::from(100)))?)),
+            Node::With(a, u) => {
+                let n = plain(go(a)?)?;
+                let n = Num::op(Op::Mul, &n, &Num::Exact(u.factor.clone()))?;
+                Ok(Value { num: Num::op(Op::Add, &n, &Num::Exact(u.offset.clone()))?, dim: u.dim, shown: Some(u.clone()) })
+            }
+            Node::Grid(rows, cells) => {
+                let cells = cells.iter().map(|c| plain(go(c)?)).collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::from_num(Num::Grid(Box::new(Grid::new(*rows, cells.len() / rows, cells)?))))
+            }
+            _ => Err(CalcError::Syntax),
         }
     }
 
@@ -760,29 +829,7 @@ impl Names {
             if f.params.len() != args.len() {
                 return Err(CalcError::Say(format!("{name} takes {}", f.params.join(", "))));
             }
-            let given = args.iter().map(|a| self.eval(a, local, depth)).collect::<Result<Vec<_>, _>>()?;
-            if depth > 0 {
-                return self.own(f, given, depth);
-            }
-            let on = self.reaches(name, &|n| n == name) && !self.reaches(name, &|n| n.starts_with("rand"));
-            *self.memo.borrow_mut() = Memo { on, ..Memo::default() };
-            let out = match (self.own(f, given.clone(), 0), &given[..]) {
-                // Too far down in one go: from the bottom up, each a step from the last.
-                (Err(e), [Value { num: Num::Exact(n), .. }]) if on && e == ROUND && n.is_whole() => match n.to_i64().filter(|n| (1..=1000).contains(n)) {
-                    Some(most) => {
-                        for k in 0..most {
-                            if let Err(e @ CalcError::Say(_)) = self.own(f, alloc::vec![Value::from(Rat::from(k))], 0) {
-                                return Err(e);
-                            }
-                        }
-                        self.own(f, given, 0)
-                    }
-                    None => Err(e),
-                },
-                (out, _) => out,
-            };
-            self.memo.borrow_mut().seen.clear();
-            return out;
+            return self.own_call(f, args, local, depth);
         }
         if name == "when" {
             // Only the one that counts is worked out, or nothing could ever call itself.
@@ -796,6 +843,38 @@ impl Names {
                 }
             }
         }
+        self.built_in(name, args, local, depth)
+    }
+
+    #[inline(never)]
+    fn own_call(&self, f: &Own, args: &[Node], local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
+        let given = args.iter().map(|a| self.eval(a, local, depth)).collect::<Result<Vec<_>, _>>()?;
+        if depth > 0 {
+            return self.own(f, given, depth);
+        }
+        let on = self.reaches(&f.name, &|n| n == f.name) && !self.reaches(&f.name, &|n| n.starts_with("rand"));
+        *self.memo.borrow_mut() = Memo { on, ..Memo::default() };
+        let out = match (self.own(f, given.clone(), 0), &given[..]) {
+            // Too far down in one go: from the bottom up, each a step from the last.
+            (Err(e), [Value { num: Num::Exact(n), .. }]) if on && e == ROUND && n.is_whole() => match n.to_i64().filter(|n| (1..=1000).contains(n)) {
+                Some(most) => {
+                    for k in 0..most {
+                        if let Err(e @ CalcError::Say(_)) = self.own(f, alloc::vec![Value::from(Rat::from(k))], 0) {
+                            return Err(e);
+                        }
+                    }
+                    self.own(f, given, 0)
+                }
+                None => Err(e),
+            },
+            (out, _) => out,
+        };
+        self.memo.borrow_mut().seen.clear();
+        out
+    }
+
+    #[inline(never)]
+    fn built_in(&self, name: &str, args: &[Node], local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
         let go = |i: usize| -> Result<Value, CalcError> { self.eval(args.get(i).ok_or(CalcError::Domain("Something is missing in the brackets"))?, local, depth) };
         let grid = |i: usize| -> Result<Grid, CalcError> { plain(go(i)?)?.grid().cloned().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]")) };
         let whole_grid = |g: Grid| Value::from_num(Num::Grid(Box::new(g)));
@@ -1061,6 +1140,22 @@ impl Names {
                 let v = n.top().to_u64().ok_or(CalcError::Domain("Too big to be sure"))?;
                 Ok(Value::from(Rat::from((!n.is_negative() && is_prime(v)) as i64)))
             }
+            "payment" | "grow" => {
+                let all = (0..args.len()).map(|i| plain(go(i)?)).collect::<Result<Vec<_>, _>>()?;
+                if name == "payment" {
+                    return crate::money::payment(&all.iter().map(Num::to_f64).collect::<Vec<_>>()).map(Value::from);
+                }
+                match &all[..] {
+                    [amount, rate, years] if rate.to_f64().abs() < 1.0 => {
+                        let g = Num::op(Op::Pow, &Num::op(Op::Add, &Num::Exact(Rat::one()), rate)?, years)?;
+                        Num::op(Op::Mul, amount, &g).map(Value::from_num)
+                    }
+                    [_, _, _] => Err(CalcError::Domain("Write the rate as 5%")),
+                    _ => Err(CalcError::Domain("As in grow(1000,5%,10)")),
+                }
+            }
+            "npv" => crate::money::worth(plain(go(0)?)?.to_f64(), &grid(1)?.cells).map(Value::from),
+            "irr" => crate::money::even(&grid(0)?.cells).map(Value::from),
             "solve" | "factor" | "expand" | "apart" | "simplify" | "taylor" | "limit" => Err(CalcError::Domain("That has to stand on its own")),
             _ if crate::expr::CALLS.contains(&name) => Err(CalcError::Syntax),
             _ => Err(CalcError::Unknown(name.into())),

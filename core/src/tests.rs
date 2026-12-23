@@ -24,11 +24,11 @@ fn rpn() -> Calculator {
 #[test]
 fn unknown_keys_never_leave() {
     // Audit: any unmapped key (arrows, ',', '?', 'Z', letters in RPN, non-digits
-    // in a menu) terminated the app.
+    // in a menu) terminated the app. `?` has opened the guide since 0.12.
     for mode_keys in ["", "M"] {
         let mut c = Calculator::new();
         press(&mut c, mode_keys);
-        let actions = press(&mut c, "←→↑↓,?Zqwyz#~@\u{F700}😊福");
+        let actions = press(&mut c, "←→↑↓,Zqwyz#~@\u{F700}😊福");
         assert!(actions.iter().all(|a| *a == Action::Stay), "{actions:?}");
         // in a menu too
         press(&mut c, "\u{11}");
@@ -566,10 +566,10 @@ fn equals_and_spaces_are_typed() {
 
 #[test]
 fn random_keys_on_every_screen() {
-    let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
+    let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYTUH?".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 11];
+    let mut seen = [0; 13];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
@@ -582,7 +582,7 @@ fn random_keys_on_every_screen() {
             press(&mut c, "CC");
             if i % 3300 == 0 {
                 c.on_key(Key::F(3));
-                press(&mut c, "g");
+                press(&mut c, ["g", "h", "i"][i / 3300 % 3]);
             } else if i % 900 == 0 {
                 // A program from the list, or a new one.
                 c.on_key(Key::F(3));
@@ -601,7 +601,7 @@ fn random_keys_on_every_screen() {
         if c.playing() {
             c.play();
         }
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6, View::Solid(_) => 7, View::Programs(Desk::List(..)) => 8, View::Programs(Desk::Write(_)) => 9, View::Programs(Desk::Run(_)) => 10 }] += 1;
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6, View::Solid(_) => 7, View::Programs(Desk::List(..)) => 8, View::Programs(Desk::Write(_)) => 9, View::Programs(Desk::Run(_)) => 10, View::Money(_) => 11, View::Guide(_) => 12 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
@@ -751,4 +751,48 @@ fn a_program_is_written_run_and_kept() {
     }
     press(&mut c, "n\r");
     assert_eq!(c.answer().0, "5");
+}
+
+#[test]
+fn u_takes_things_back() {
+    let mut c = Calculator::new();
+    press(&mut c, "12+30");
+    c.on_key(Key::Backspace);
+    press(&mut c, "UU");
+    assert_eq!(c.input(), "", "typing is one step, and Backspace another");
+    press(&mut c, "k=5\rk*2\r");
+    assert_eq!((c.answer().0.as_str(), c.tape().len()), ("10", 2));
+    press(&mut c, "U");
+    assert_eq!((c.input(), c.answer().0.as_str(), c.tape().len()), ("k*2", "5", 1));
+    press(&mut c, "UU");
+    assert!(c.names().numbers.is_empty() && c.input() == "k=5", "{}", c.input());
+    // Names that were forgotten come back.
+    press(&mut c, "\r");
+    c.on_key(Key::F(3));
+    press(&mut c, "f");
+    assert!(c.names().numbers.is_empty());
+    press(&mut c, "U");
+    assert_eq!(c.names().numbers.len(), 1);
+    // The stack too.
+    press(&mut c, "M3\r4+U");
+    assert_eq!(c.rpn_register(1), "3");
+    let mut c = Calculator::new();
+    press(&mut c, "U");
+    assert_eq!(c.error(), Some("Nothing to take back"));
+}
+
+#[test]
+fn the_cursor_goes_where_it_went_wrong() {
+    for (line, want) in [("2+*3", "2+|*3"), ("sin(3))+1", "sin(3)|)+1"), ("4+zz*2", "4+zz|*2"), ("(1+2", ""), ("1..2+3", "1.|.2+3"), ("*2+*3", "*2+|*3"), ("3+", "3+|"), ("[1,2;3", "[1,2;|3"), ("5&3", ""), ("solve(x^2,)", "solve(x^2,|)")] {
+        let mut c = Calculator::new();
+        press(&mut c, line);
+        c.on_key(Key::Left);
+        press(&mut c, "\r");
+        if c.error().is_some() {
+            let (a, b) = c.input_at_cursor();
+            assert_eq!(format!("{a}|{b}"), want, "{line}: {:?}", c.error());
+        } else {
+            assert_eq!(want, "", "{line}");
+        }
+    }
 }

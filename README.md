@@ -25,6 +25,10 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Several equations**: `2x+3y=7, x-y=1/2` is exact, with the elimination step by step. Ones that curve, such as `x^2+y^2=25, x+y=7`, are searched for.
 - **Programs** (F3 `r`): written on the device, with `if`, `while`, `for`, `repeat`, procedures of your own, lists, questions, and a pen that draws. F1 has a list of words, F2 runs it, and a mistake takes you to its line. Nine come with it: a guessing game, a tree, a dragon, primes, a clock hand.
 - **Functions that call themselves**: `fib(n)=when(n<2,n,fib(n-1)+fib(n-2))`, and `fib(1000)` is exact. `when` can hold several questions.
+- **Find anything** (`?`): seventy abilities and twenty constants of nature, searchable by ordinary words such as "mortgage" or "average", each with lines to run. A test runs every one of them.
+- **Money** (F3 `i`): a loan or savings in five numbers. Fill in four and it works out the fifth, with a picture and a table by year. On the line: `payment(200000,6%,30)`, `grow(1000,5%,10)`, `npv`, `irr`. Interest is added 12 times a year on the screen, and once a year in `grow`, `npv` and `irr`.
+- **Constants**: `lightspeed`, `gravity`, `planck`, `avogadro` and others, with their units, from the 2022 CODATA list. `lightspeed in km/h`, `70 kg*gravity`.
+- **Take it back**: `U` undoes up to sixty steps, a whole sum included. After a mistake the cursor stands where the line went wrong.
 - **Names**: `r=4`, `f(x)=x^2-2`. They are kept. F3 `n` lists them and F3 `f` forgets them.
 - **Percentages**: `80+15%` is 92, `15% of 80` is 12. With a number after it, `%` is the remainder: `17%5`.
 - **Whole numbers**: `gcd lcm ncr npr mod factor prime`, `and or xor`, `0xff`, `0b1010`, `255 in hex`, and a screen of bits to flip (`P`).
@@ -53,6 +57,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | Space | A space, as in `5 ft` (ALG) / CLx (RPN) |
 | | `C` | ALG: clear the line, and again to clear the answer. RPN: stack and LASTx |
 | | `D` / `P` | All about the answer / its bits |
+| | `?` or `H` / `U` | Find anything / take back the last step |
 | | `M` / `A` / `B` | Toggle ALG/RPN / cycle angle mode / cycle display base |
 | | `S` then `0-9` | Store ans (ALG) or X (RPN) in a register |
 | | `K` then `0-9` | Recall a register (the prompt lists their values) |
@@ -85,6 +90,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `H` `L` / `V` | Highest and lowest / volume |
 | Data | ← → / ↑ ↓ | Walk along it / next picture or curve |
 | | `B` `S` `R` / `+` `-` `N` / `D` | Best fit, keep it, misses / bars, bell curve / every number |
+| Money | arrows, Enter | Choose a number, work it out from the others |
+| | F1 / F2 / F3 | Loan or savings / table by year / use this number in a sum |
+| Find | letters / ↑ ↓ / ← → / Enter | Search / choose / its examples / try it |
 | Bits | Space, arrows | Flip, move |
 | | `w n - l r o b c` | Width, not, minus, shifts, rotate, swap bytes, clear |
 | | Enter | Use as the answer |
@@ -133,8 +141,9 @@ In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1
 
 ## Limitations
 
+- Nothing has been timed on a real device. The stack a function needs was measured on a computer: the deepest test runs in 100 KB there, and Xous gives an app 128 KB.
 - RPN works in rounded numbers.
-- A function can call itself 24 deep, or be worked out from the bottom up when it has one whole number. After 20,000 calls it gives up and says so. It can't be drawn.
+- A function can call itself 16 deep, or be worked out from the bottom up when it has one whole number. After 20,000 calls it gives up and says so. It can't be drawn.
 - Programs work with numbers and lists, not with text.
 - Many formulas have an integral it can't find, and some, such as `e^(-x^2)`, have none.
 - One unknown at a time. Units can't be used in graphs or equations with an unknown.
@@ -164,6 +173,8 @@ core/src/solid.rs       surfaces and curves in space
 core/src/stats.rs       lists, chance, tests and fits
 core/src/grid.rs        matrices and the grid editor
 core/src/graph.rs       curves and the places worth stopping at
+core/src/guide.rs       what `?` searches, and the constants
+core/src/money.rs       loans and savings
 core/src/program.rs     programs: reading, running and writing them
 core/src/bits.rs        the bit view
 core/src/units.rs       units, all with exact factors

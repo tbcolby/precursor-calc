@@ -636,3 +636,12 @@ fn series_and_limits() {
         ("limit(x^x,0)", "about 1"),
     ]);
 }
+
+/// The device gives an app far less stack than a computer does.
+#[test]
+fn it_stands_on_little_stack() {
+    let on = |kb: usize, f: fn()| std::thread::Builder::new().stack_size(kb * 1024).spawn(f).unwrap().join().unwrap();
+    let kb: usize = std::env::var("STACK_KB").ok().and_then(|v| v.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 1800 } else { 100 });
+    on(kb, || assert_eq!(ask(&["f(n)=when(n<2,1,n*(1+(f(n-1)-1)))", "f(60)/f(59)"]), "60"));
+    on(kb, || assert_eq!(ask(&["a(m,n)=when(m=0,n+1,n=0,a(m-1,1),a(m-1,a(m,n-1)))", "a(2,3)"]), "9"));
+}

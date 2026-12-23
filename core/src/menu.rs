@@ -85,6 +85,10 @@ pub enum MenuAction {
     Sheet,
     /// Programs: those that are here, and new ones.
     Programs,
+    /// Loans and savings.
+    Money,
+    /// Everything there is, to look through.
+    Guide,
     /// The names that stand for something.
     Names,
     ForgetNames,
@@ -237,6 +241,8 @@ static MORE: &[MenuItem] = &[
     item('d', "All about the answer", MenuAction::Details),
     item('p', "Bits of the answer", MenuAction::Bits),
     item('g', "Grid of numbers", MenuAction::Sheet),
+    item('h', "Find anything (or press ?)", MenuAction::Guide),
+    item('i', "Loans and savings", MenuAction::Money),
     item('r', "Programs", MenuAction::Programs),
     item('n', "Names you have given", MenuAction::Names),
     item('f', "Forget those names", MenuAction::ForgetNames),

@@ -6,6 +6,8 @@ use calc_core::bits::Bits;
 use calc_core::calculator::{Plane, Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::grid::{Grid, Sheet};
+use calc_core::guide::Guide;
+use calc_core::money::{cents, Money};
 use calc_core::program::{indents, title, Desk, Pad, Run, State, HIGH, SAMPLES, WIDE, WORDS};
 use calc_core::solid::{Look, Solid};
 use calc_core::stats::{brief, range, Data};
@@ -15,7 +17,7 @@ use gam::menu::*;
 use gam::GlyphStyle;
 use precursor_appkit::screen::{Screen, MARGIN};
 
-const FOOTER: &str = "F1 functions  F2 graph  F3 more  ↑ old sums  F4 leave";
+const FOOTER: &str = "F1 functions  F2 graph  F3 more  ? find  U undo  F4 leave";
 
 /// Right-aligned single line ending at the right margin, top at `y`.
 fn text_right(screen: &Screen, y: isize, style: GlyphStyle, text: &str) {
@@ -43,7 +45,7 @@ fn big_value(screen: &Screen, y: isize, value: &str) {
 }
 
 /// Shown until there is a tape to show: what to type, and the capital-letter keys.
-const HELP_ALG: [&str; 10] = [
+const HELP_ALG: [&str; 11] = [
     "Type a sum and press Enter.",
     "",
     "1/3+1/4     100!     80+15%",
@@ -54,6 +56,7 @@ const HELP_ALG: [&str; 10] = [
     "D  all about the answer     P  its bits",
     "M  algebra or RPN     C  clear     A  angles",
     "B  decimal, hex, octal, binary",
+    "?  find anything      U  take it back",
 ];
 
 const HELP_RPN: [&str; 10] = [
@@ -467,6 +470,142 @@ fn draw_solid(screen: &Screen, s: &Solid) {
     }
 }
 
+/// Everything there is: what is asked at the top, what fits below, and lines to try at the bottom.
+fn draw_guide(screen: &Screen, g: &Guide) {
+    let w = screen.size().x;
+    let top = screen.header("Find anything") + 6;
+    let bottom = screen.footer("type to search  ↑↓ choose  ←→ examples  Enter try it  F4");
+    let regular = screen.line_height(GlyphStyle::Regular);
+    screen.frame(Point::new(MARGIN, top), Point::new(w - MARGIN, top + regular + 7), 2);
+    let ask = if g.asked.is_empty() { "_   mortgage, average, dice, miles…".into() } else { format!("{}_", g.asked) };
+    screen.text_in(Point::new(MARGIN + 8, top + 5), Point::new(w - MARGIN - 4, top + 5 + regular), if g.asked.is_empty() { GlyphStyle::Regular } else { GlyphStyle::Bold }, &ask);
+    let list = top + regular + 15;
+    let found = g.found();
+    if found.is_empty() {
+        screen.text_in(Point::new(MARGIN + 8, list + 6), Point::new(w - MARGIN, list + 6 + regular), GlyphStyle::Regular, "Nothing by that name. Try another word.");
+        return;
+    }
+    let peek = regular + 4 * (regular + 4) + 16;
+    let step = regular + 5;
+    let rows = ((bottom - peek - list) / step).max(1) as usize;
+    let first = g.at.saturating_sub(rows / 2).min(found.len().saturating_sub(rows));
+    for (i, f) in found.iter().enumerate().skip(first).take(rows) {
+        let y = list + (i - first) as isize * step;
+        screen.text_in(Point::new(MARGIN + 8, y), Point::new(w - MARGIN - 92, y + regular), if i == g.at { GlyphStyle::Bold } else { GlyphStyle::Regular }, f.name());
+        screen.text_right(Point::new(w - MARGIN - 8, y + 2), 100, GlyphStyle::Small, f.topic());
+        if i == g.at {
+            screen.frame(Point::new(MARGIN, y - 3), Point::new(w - MARGIN, y + regular + 1), 1);
+        }
+    }
+    let y = bottom - peek;
+    screen.fill_rects([(Point::new(MARGIN, y), Point::new(w - MARGIN, y + 1))], PixelColor::Dark);
+    let f = found[g.at.min(found.len() - 1)];
+    screen.text_in(Point::new(MARGIN, y + 7), Point::new(w - MARGIN, y + 7 + regular), GlyphStyle::Regular, f.what());
+    if f.opens().is_some() {
+        screen.text_in(Point::new(MARGIN + 14, y + 15 + regular), Point::new(w - MARGIN, y + 15 + 2 * regular), GlyphStyle::Bold, "Enter opens it");
+    }
+    // Four at a time around the marked one.
+    let from = g.line.saturating_sub(3);
+    for (i, l) in f.lines().iter().enumerate().skip(from).take(4) {
+        let y = y + 13 + regular + (i - from) as isize * (regular + 4);
+        if i == g.line {
+            screen.text_in(Point::new(MARGIN, y), Point::new(MARGIN + 12, y + regular), GlyphStyle::Bold, ">");
+        }
+        let (text, draw) = l.strip_prefix("F2 ").map_or((*l, false), |t| (t, true));
+        screen.text_in(Point::new(MARGIN + 14, y), Point::new(w - MARGIN - 40, y + regular), if i == g.line { GlyphStyle::Bold } else { GlyphStyle::Regular }, text);
+        if draw {
+            screen.text_right(Point::new(w - MARGIN - 4, y + 2), 50, GlyphStyle::Small, "draws");
+        }
+    }
+}
+
+/// Five numbers, and where the money goes, year by year.
+fn draw_money(screen: &Screen, m: &Money, calc: &Calculator) {
+    let w = screen.size().x;
+    let top = screen.header(if m.saving { "Savings" } else { "A loan" }) + 6;
+    let bottom = screen.footer(if m.table { "↑↓ years  F2 picture  F1 loan or savings  F4 back" } else { "Enter works out this one  F1 loan, savings  F2 table  F3 use" });
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let names = calc.names();
+    let years = m.years(names);
+    let step = regular + 9;
+    let mut y = top + 2;
+    if !m.table {
+        for (i, (label, text)) in m.labels().iter().zip(&m.text).enumerate() {
+            let on = i == m.at;
+            screen.text_in(Point::new(MARGIN + 4, y + 3), Point::new(170, y + 3 + regular), if on { GlyphStyle::Bold } else { GlyphStyle::Regular }, label);
+            let shown = if on { format!("{text}_") } else { text.clone() };
+            screen.text_right(Point::new(w - MARGIN - 8, y + 3), 130, if i == m.found { GlyphStyle::Bold } else { GlyphStyle::Regular }, &shown);
+            screen.frame(Point::new(174, y), Point::new(w - MARGIN, y + regular + 5), if on { 2 } else { 1 });
+            if i == m.found {
+                // What was worked out, not typed.
+                screen.fill_rects([(Point::new(174, y), Point::new(179, y + regular + 5))], PixelColor::Dark);
+            }
+            y += step;
+        }
+        y += 4;
+    }
+    let [a, b] = if m.said.is_empty() { m.sum_up(names) } else { [m.said.clone(), String::new()] };
+    screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + regular), GlyphStyle::Bold, &a);
+    screen.text_in(Point::new(MARGIN, y + regular + 1), Point::new(w - MARGIN, y + 2 * regular + 1), GlyphStyle::Regular, &b);
+    y += 2 * regular + 10;
+    if years.is_empty() || !m.said.is_empty() {
+        return;
+    }
+    if m.table {
+        let cols = [(48isize, 40u16), (150, 100), (240, 90), (w - MARGIN, 88)];
+        let line = |y: isize, style, all: [&str; 4]| all.iter().zip(cols).for_each(|(t, (x, wide))| screen.text_right(Point::new(x, y), wide, style, t));
+        line(y, GlyphStyle::Small, ["Year", if m.saving { "Added" } else { "Paid" }, "Interest", if m.saving { "There" } else { "Left" }]);
+        y += small + 5;
+        screen.fill_rects([(Point::new(MARGIN, y - 3), Point::new(w - MARGIN, y - 3))], PixelColor::Dark);
+        for (i, v) in years.iter().enumerate().skip(m.top) {
+            if y + small > bottom - 2 {
+                break;
+            }
+            line(y, GlyphStyle::Small, [&format!("{}", i + 1), &cents(v.paid), &cents(v.interest), &cents(v.left)]);
+            y += small + 4;
+        }
+        return;
+    }
+    // A bar for each year. Interest is dark; what is your own is an outline.
+    let floor = bottom - small - 8;
+    let high = (floor - y - small - 4) as f64;
+    let own = |v: &calc_core::money::Year| if m.saving { v.paid } else { v.paid - v.interest };
+    // Savings pile up; a loan shows what each year's payments went to.
+    let mut stack: Vec<(f64, f64)> = Vec::new();
+    let (mut mine, mut theirs) = (if m.saving { years[0].left - years[0].paid - years[0].interest } else { 0.0 }, 0.0);
+    for v in &years {
+        if m.saving {
+            (mine, theirs) = (mine + v.paid, theirs + v.interest);
+        } else {
+            (mine, theirs) = (own(v), v.interest);
+        }
+        stack.push((mine.max(0.0), theirs.max(0.0)));
+    }
+    let most = stack.iter().map(|s| s.0 + s.1).fold(1e-9, f64::max);
+    let every = stack.len().div_ceil(52);
+    let bars: Vec<(f64, f64)> = stack.iter().copied().step_by(every).collect();
+    let wide = ((w - 2 * MARGIN) / bars.len() as isize).clamp(3, 40);
+    let left = (w - wide * bars.len() as isize) / 2;
+    let mut rects = Vec::new();
+    for (i, (mine, theirs)) in bars.iter().enumerate() {
+        let (x, r) = (left + i as isize * wide, left + (i as isize + 1) * wide - 2);
+        let (a, b) = ((mine / most * high) as isize, (theirs / most * high) as isize);
+        if b > 0 {
+            rects.push((Point::new(x, floor - a - b), Point::new(r, floor - a)));
+        }
+        rects.extend([(Point::new(x, floor - a), Point::new(r, floor - a)), (Point::new(x, floor - a), Point::new(x, floor)), (Point::new(r, floor - a), Point::new(r, floor))]);
+    }
+    rects.push((Point::new(MARGIN, floor), Point::new(w - MARGIN, floor)));
+    // What the two shades are.
+    rects.push((Point::new(MARGIN, y + 2), Point::new(MARGIN + 8, y + 10)));
+    screen.fill_rects(rects, PixelColor::Dark);
+    screen.text_in(Point::new(MARGIN + 13, y), Point::new(MARGIN + 80, y + small), GlyphStyle::Small, "interest");
+    screen.frame(Point::new(MARGIN + 84, y + 2), Point::new(MARGIN + 92, y + 10), 1);
+    screen.text_in(Point::new(MARGIN + 97, y), Point::new(w - MARGIN, y + small), GlyphStyle::Small, if m.saving { "what you put in" } else { "what comes off the loan" });
+    screen.text_in(Point::new(left, floor + 3), Point::new(left + 60, floor + 3 + small), GlyphStyle::Small, "Year 1");
+    screen.text_right(Point::new(w - MARGIN, floor + 3), 60, GlyphStyle::Small, &format!("{}", years.len()));
+}
+
 /// Your programs, those that came with it, and how the marked one begins.
 fn draw_programs(screen: &Screen, own: &[String], at: usize, sure: bool) {
     let w = screen.size().x;
@@ -873,6 +1012,14 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Money(m) => {
+            draw_money(screen, m, calc);
+            return screen.flush();
+        }
+        View::Guide(g) => {
+            draw_guide(screen, g);
             return screen.flush();
         }
         View::Programs(d) => {

@@ -18,7 +18,9 @@ use crate::grid::Sheet;
 use crate::expr::Node;
 use crate::solid::Solid;
 use crate::stats::Data;
+use crate::guide::Guide;
 use crate::menu::{MenuAction, MenuId};
+use crate::money::Money;
 use crate::parser;
 use crate::program::{Desk, Machine, Pad, Run, State, LONGEST, SAMPLES, WORDS};
 use crate::rpn::RpnStack;
@@ -94,7 +96,30 @@ pub enum View {
     Solid(alloc::boxed::Box<Solid>),
     /// Programs: the list, one being written, or one running.
     Programs(Desk),
+    Money(alloc::boxed::Box<Money>),
+    Guide(Guide),
 }
+
+struct Before {
+    input: String,
+    ans: Value,
+    last: Option<Answer>,
+    numbers: Vec<(String, Value)>,
+    functions: Vec<crate::eval::Own>,
+    tape: usize,
+}
+
+/// What U goes back to.
+enum Past {
+    /// The line, and where typing went.
+    Line(String, usize),
+    /// Before Enter, or before something was forgotten.
+    All(alloc::boxed::Box<Before>),
+    Stack(RpnStack),
+}
+
+/// Steps U can go back.
+const BACK: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -189,6 +214,8 @@ pub struct Calculator {
     graphs: Vec<String>,
     /// Where the letters in them were turned to.
     sliders: Vec<Slider>,
+    /// The last loan or savings, until the app closes.
+    money: Money,
     programs: Vec<String>,
     /// A line that was taken out of a program.
     held: String,
@@ -206,6 +233,9 @@ pub struct Calculator {
     overlay: Overlay,
     error: Option<String>,
     overwrite_requested: bool,
+    past: Vec<Past>,
+    /// Letter after letter is one step.
+    typing: bool,
 }
 
 impl Default for Calculator {
@@ -220,6 +250,7 @@ impl Calculator {
             names: Names::default(),
             graphs: Vec::new(),
             sliders: Vec::new(),
+            money: Money::default(),
             programs: Vec::new(),
             held: String::new(),
             view: View::Sums,
@@ -233,6 +264,8 @@ impl Calculator {
             overlay: Overlay::None,
             error: None,
             overwrite_requested: false,
+            past: Vec::new(),
+            typing: false,
         }
     }
 
@@ -599,7 +632,12 @@ impl Calculator {
             Key::Char('B') => self.base = self.base.cycle(),
             Key::Char('S') => self.overlay = Overlay::Store,
             Key::Char('K') => self.overlay = Overlay::Recall,
-            Key::Char('C') => self.clear_all(),
+            Key::Char('C') => {
+                self.remember_all();
+                self.clear_all();
+            }
+            Key::Char('U') => self.undo(),
+            Key::Char('?' | 'H') => self.view = View::Guide(Guide::default()),
             _ => match self.mode {
                 Mode::Algebraic => self.alg_key(key),
                 Mode::Rpn => self.rpn_key(key),
@@ -612,6 +650,7 @@ impl Calculator {
         match key {
             Key::Enter => self.alg_evaluate(),
             Key::Backspace => {
+                self.remember_line(false);
                 if let Some(c) = self.input[..self.at].chars().next_back() {
                     self.at -= c.len_utf8();
                     self.input.remove(self.at);
@@ -624,12 +663,16 @@ impl Calculator {
             Key::Right => self.at += self.input[self.at..].chars().next().map_or(0, char::len_utf8),
             Key::Up => self.browse_history(-1),
             Key::Down => self.browse_history(1),
-            Key::Char(c) if is_expression_char(c) => self.alg_insert(&String::from(c)),
+            Key::Char(c) if is_expression_char(c) => {
+                self.remember_line(true);
+                self.insert(&String::from(c));
+            }
             _ => {} // ignored, never quits
         }
     }
 
     fn rpn_key(&mut self, key: Key) {
+        self.remember(Past::Stack(self.rpn.clone()));
         let r = match key {
             Key::Char(c) if c.is_ascii_digit() => {
                 self.rpn.digit(c);
@@ -749,6 +792,8 @@ impl Calculator {
             MenuAction::Details => self.details(),
             MenuAction::Bits => self.bits(),
             MenuAction::Names => self.list_names(),
+            MenuAction::Money => self.view = View::Money(alloc::boxed::Box::new(self.money.clone())),
+            MenuAction::Guide => self.view = View::Guide(Guide::default()),
             MenuAction::Programs => self.view = View::Programs(Desk::List(0, false)),
             MenuAction::Sheet => {
                 // The last answer, if it was one and nothing else is being typed.
@@ -756,6 +801,7 @@ impl Calculator {
                 self.view = View::Sheet(Sheet::new(from));
             }
             MenuAction::ForgetNames => {
+                self.remember_all();
                 self.names.numbers.clear();
                 self.names.functions.clear();
                 self.graphs.clear();
@@ -783,7 +829,71 @@ impl Calculator {
         }
     }
 
+    // ---- going back ----
+
+    fn remember(&mut self, p: Past) {
+        self.typing = false;
+        if self.past.len() >= BACK {
+            self.past.remove(0);
+        }
+        self.past.push(p);
+    }
+
+    fn remember_line(&mut self, typing: bool) {
+        if !(typing && self.typing) {
+            self.remember(Past::Line(self.input.clone(), self.at));
+        }
+        self.typing = typing;
+    }
+
+    fn remember_all(&mut self) {
+        self.remember(Past::All(alloc::boxed::Box::new(Before { input: self.input.clone(), ans: self.names.ans.clone(), last: self.last.clone(), numbers: self.names.numbers.clone(), functions: self.names.functions.clone(), tape: self.history.len() })));
+    }
+
+    fn undo(&mut self) {
+        self.typing = false;
+        self.browse = None;
+        match self.past.pop() {
+            None => self.error = Some("Nothing to take back".into()),
+            Some(Past::Line(input, at)) => (self.input, self.at) = (input, at),
+            Some(Past::Stack(rpn)) => self.rpn = rpn,
+            Some(Past::All(b)) => {
+                let Before { input, ans, last, numbers, functions, tape } = *b;
+                self.set_input(input);
+                (self.names.ans, self.last) = (ans, last);
+                (self.names.numbers, self.names.functions) = (numbers, functions);
+                // The sum it printed goes too.
+                self.history.truncate(tape);
+            }
+        }
+    }
+
+    /// Put the cursor where a line stops making sense.
+    fn point(&mut self, e: &CalcError) {
+        let place = match e {
+            CalcError::Unknown(n) => self.input.match_indices(n.as_str()).find(|(i, w)| {
+                let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+                !letter(self.input[..*i].chars().next_back()) && !letter(self.input[i + w.len()..].chars().next())
+            }).map(|(i, w)| i + w.len()),
+            CalcError::Syntax | CalcError::Parse => {
+                let line = self.prepared();
+                // What was put in front isn't on the line.
+                let extra = if parser::continues_ans(&self.input) { 3 } else { 0 };
+                let n = crate::expr::reads_to(&line, &|n| self.names.known(n)).saturating_sub(extra);
+                Some(self.input.char_indices().nth(n).map_or(self.input.len(), |c| c.0))
+            }
+            _ => None,
+        };
+        self.at = place.unwrap_or(self.at);
+    }
+
+    /// From a menu: a step of its own.
     fn alg_insert(&mut self, s: &str) {
+        self.remember_line(false);
+        self.insert(s);
+    }
+
+    fn insert(&mut self, s: &str) {
         self.browse = None;
         if self.input.chars().count() + s.chars().count() <= MAX_INPUT {
             self.input.insert_str(self.at, s);
@@ -840,6 +950,8 @@ impl Calculator {
             return self.browse_history(-1);
         }
         let expr = self.prepared();
+        let past = self.past.len();
+        self.remember_all();
         match self.names.enter(&expr) {
             Ok(a) => {
                 // Only what a rounded number can't say is printed in words.
@@ -854,7 +966,11 @@ impl Calculator {
                 self.set_input(String::new());
                 self.browse = None;
             }
-            Err(e) => self.error = Some(e.message()),
+            Err(e) => {
+                self.past.truncate(past);
+                self.point(&e);
+                self.error = Some(e.message());
+            }
         }
     }
 
@@ -1021,6 +1137,63 @@ impl Calculator {
         let close = matches!(key, Key::F(4) | Key::Backspace);
         match &mut self.view {
             View::Sums | View::Programs(_) => {}
+            View::Money(m) => match key {
+                Key::F(4) => {
+                    self.money = (**m).clone();
+                    self.view = View::Sums;
+                }
+                Key::F(1) => **m = Money::new(!m.saving),
+                Key::F(2) => (m.table, m.top) = (!m.table, 0),
+                Key::F(3) => {
+                    // The marked number goes back to the sums.
+                    let v = m.text[m.at].clone();
+                    self.money = (**m).clone();
+                    self.view = View::Sums;
+                    if self.mode == Mode::Rpn {
+                        self.toggle_mode();
+                    }
+                    self.alg_insert(&v);
+                }
+                Key::Up if m.table => m.top = m.top.saturating_sub(1),
+                Key::Down if m.table => m.top = (m.top + 1).min(m.years(&self.names).len().saturating_sub(1)),
+                Key::Up | Key::Left => m.go(-1),
+                Key::Down | Key::Right => m.go(1),
+                Key::Enter => m.solve(m.at, &self.names),
+                Key::Backspace => m.backspace(),
+                Key::Char(c) if is_expression_char(c) => m.key(c),
+                _ => {}
+            },
+            View::Guide(g) => match key {
+                Key::Up => g.go(-1),
+                Key::Down => g.go(1),
+                Key::Left => g.turn(-1),
+                Key::Right => g.turn(1),
+                Key::Backspace if !g.asked.is_empty() => g.ask(None),
+                Key::Char(c) if c == ' ' || c.is_ascii_graphic() => g.ask(Some(c)),
+                Key::Enter => {
+                    let Some(f) = g.found().get(g.at).copied() else { return };
+                    let line = f.lines().get(g.line).copied();
+                    self.view = View::Sums;
+                    match (f.opens(), line) {
+                        (Some(a), _) => self.menu_action(a),
+                        (None, Some(l)) => {
+                            if self.mode == Mode::Rpn {
+                                self.toggle_mode();
+                            }
+                            self.remember_line(false);
+                            let (draw, l) = l.strip_prefix("F2 ").map_or((false, l), |l| (true, l));
+                            self.set_input(l.into());
+                            // A picture is worth seeing at once. A sum waits, to be changed.
+                            if draw {
+                                self.draw_graph();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ if close => self.view = View::Sums,
+                _ => {}
+            },
             View::Page(p) => match key {
                 Key::Down => p.top = (p.top + 1).min(p.most()),
                 Key::Up => p.top = p.top.saturating_sub(1),
