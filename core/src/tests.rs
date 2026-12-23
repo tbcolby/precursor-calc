@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use precursor_appkit_core::keys::{decode_rawkeys, Key};
 
-use crate::calculator::{Action, Calculator, HistoryEntry, LoadError, Mode, Overlay, Saved, STATE_VERSION};
+use crate::calculator::{View, Action, Calculator, HistoryEntry, LoadError, Mode, Overlay, Saved, STATE_VERSION};
 use crate::functions::{AngleMode, NumberBase};
 use crate::menu::MenuId;
 
@@ -58,10 +58,12 @@ fn function_keys_are_real_codes() {
     let keys: Vec<Key> = decode_rawkeys([0x11, 0, 0, 0]).collect();
     c.on_key(keys[0]);
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Math));
-    c.on_key(Key::F(2));
-    assert_eq!(c.overlay(), Overlay::Menu(MenuId::Trig), "another F-key switches menus");
-    c.on_key(Key::F(2));
-    assert_eq!(c.overlay(), Overlay::None, "same F-key closes");
+    c.on_key(Key::F(1));
+    assert_eq!(c.overlay(), Overlay::Menu(MenuId::Trig), "the same key turns the page");
+    c.on_key(Key::Right);
+    assert_eq!(c.overlay(), Overlay::Menu(MenuId::Algebra));
+    c.on_key(Key::F(1));
+    assert_eq!(c.overlay(), Overlay::None, "and closes after the last");
     c.on_key(Key::F(3));
     c.on_key(Key::Backspace);
     assert_eq!(c.overlay(), Overlay::None);
@@ -81,7 +83,7 @@ fn rpn_functions_via_menu() {
     press(&mut c, "16");
     press(&mut c, "\u{11}1"); // F1, 1 = sqrt
     assert_eq!(c.rpn().x(), 4.0);
-    press(&mut c, "\u{12}1"); // F2, 1 = sin (of 4 degrees)
+    press(&mut c, "\u{11}\u{11}1"); // F1 twice, 1 = sin (of 4 degrees)
     assert!((c.rpn().x() - 4f64.to_radians().sin()).abs() < 1e-15);
     press(&mut c, "C5n"); // change sign
     assert_eq!(c.rpn().x(), -5.0);
@@ -94,7 +96,7 @@ fn rpn_functions_via_menu() {
 fn rpn_division_by_zero_shown_not_panicking() {
     let mut c = rpn();
     press(&mut c, "1\r0/");
-    assert_eq!(c.error(), Some("Error: divide by zero"));
+    assert_eq!(c.error(), Some("Can't divide by zero"));
     assert_eq!(c.rpn().stack()[..2], [0.0, 1.0]);
     press(&mut c, "1");
     assert_eq!(c.error(), None, "error clears on next key");
@@ -107,11 +109,13 @@ fn alg_evaluate_and_errors() {
     assert_eq!(c.ans(), 14.0);
     assert_eq!(c.input(), "");
     press(&mut c, "1/0\r");
-    assert_eq!(c.error(), Some("Error: divide by zero"));
+    assert_eq!(c.error(), Some("Can't divide by zero"));
     assert_eq!(c.input(), "1/0", "input kept for correction");
     assert_eq!(c.ans(), 14.0);
-    press(&mut c, " 9^999\r");
-    assert_eq!(c.error(), Some("Error: overflow"));
+    press(&mut c, "C9^999\r");
+    assert_eq!(c.error(), None, "954 digits are no trouble");
+    press(&mut c, "C9^99999\r");
+    assert_eq!(c.error(), Some("Too big to work out"));
 }
 
 #[test]
@@ -285,7 +289,7 @@ fn newer_version_is_refused() {
 #[test]
 fn load_sanitises_and_bounds_history() {
     let mut c = Calculator::new();
-    let history = (0..80).map(|i| HistoryEntry { expr: String::from("1"), result: i as f64 }).collect();
+    let history = (0..80).map(|i| HistoryEntry { expr: String::from("1"), result: i as f64, answer: String::new() }).collect();
     let s = Saved { version: 1, ans: f64::NAN, memory: [f64::INFINITY; 10], history, ..Saved::default() };
     c.load(s).unwrap();
     assert_eq!(c.ans(), 0.0);
@@ -351,7 +355,7 @@ fn a_long_sum_never_hides_its_result() {
     let line = &c.history_lines(1, 46)[0];
     assert!(line.ends_with("… = 31") && line.chars().count() <= 46, "{line}");
     press(&mut c, "2^52\rBBB");
-    assert_eq!(c.history_lines(1, 46), ["2^52 = 4.50359962737e15"], "53 binary digits don't fit");
+    assert_eq!(c.history_lines(1, 46), ["2^52 = 4503599627370496"], "53 binary digits don't fit");
 }
 
 #[test]
@@ -370,11 +374,11 @@ fn the_answer_shows_before_enter() {
     let mut c = Calculator::new();
     for (typed, so_far) in [("4", None), ("0", None), ("+", None), ("2", Some(42.0)), ("*", None), ("(", None), ("3", Some(46.0))] {
         press(&mut c, typed);
-        assert_eq!(c.so_far(), so_far, "after {}", c.input());
+        assert_eq!(c.so_far(), so_far.map(|v: f64| v.to_string()), "after {}", c.input());
         assert!(c.error().is_none(), "nothing is said about a sum that isn't finished");
     }
     press(&mut c, "\r*2");
-    assert_eq!((c.ans(), c.so_far()), (46.0, Some(92.0)));
+    assert_eq!((c.ans(), c.so_far()), (46.0, Some("92".into())));
     press(&mut c, "/0");
     assert_eq!(c.so_far(), None);
 }
@@ -415,7 +419,7 @@ fn rpn_prints_on_the_tape_too() {
     c.on_key(Key::F(1));
     press(&mut c, "2");
     press(&mut c, "0/");
-    assert_eq!(c.error(), Some("Error: divide by zero"));
+    assert_eq!(c.error(), Some("Can't divide by zero"));
     c.on_key(Key::F(1));
     press(&mut c, "9");
     let tape: Vec<(&str, f64)> = c.tape().iter().map(|h| (h.expr.as_str(), h.result)).collect();
@@ -452,6 +456,137 @@ fn random_keys_keep_the_cursor_in_the_text() {
         let (a, b) = c.input_at_cursor();
         assert_eq!(a.len() + b.len(), c.input().len());
         assert!(c.marked().is_none_or(|i| i < c.tape().len()));
-        assert!(c.so_far().is_none_or(f64::is_finite));
+        assert!(c.so_far().is_none_or(|s| !s.is_empty()));
     }
+}
+
+fn alg(keys: &str) -> Calculator {
+    let mut c = Calculator::new();
+    press(&mut c, keys);
+    c.on_key(Key::Enter);
+    c
+}
+
+#[test]
+fn answers_come_with_what_the_rounding_hides() {
+    assert_eq!(alg("1/3+1/4").answer(), ("0.583333333333".into(), "= 7/12".into()));
+    assert_eq!(alg("100!").answer(), ("9.33262154439e157".into(), "158 digits: D shows them all".into()));
+    assert_eq!(alg("x^2=9").answer().0, "x = -3, 3");
+    assert_eq!(alg("60 mph in km/h").answer().0, "96.56064 km/h");
+    assert_eq!(alg("60 mph in km/h").tape()[0].answer, "96.56064 km/h");
+    assert_eq!(alg("2+2").tape()[0].answer, "", "a plain number needs no words");
+}
+
+#[test]
+fn details_have_every_digit() {
+    let mut c = alg("100!");
+    c.on_key(Key::Char('D'));
+    let View::Page(p) = c.view() else { panic!() };
+    assert_eq!(p.parts[0].1.len(), 158);
+    assert_eq!(c.on_key(Key::F(4)), Action::Stay, "back to the sums, not out of the app");
+    assert!(matches!(c.view(), View::Sums));
+    let mut c = alg("diff(sin(x)^2)");
+    c.on_key(Key::Char('D'));
+    let View::Page(p) = c.view() else { panic!() };
+    assert!(p.parts.len() >= 4, "{:?}", p.parts);
+}
+
+#[test]
+fn a_graph_from_what_is_typed() {
+    let mut c = Calculator::new();
+    press(&mut c, "x^2-4");
+    assert_eq!(c.hint(), "F2 draws it");
+    c.on_key(Key::F(2));
+    press(&mut c, "r");
+    let View::Graph(g) = c.view() else { panic!() };
+    assert_eq!(g.said(), "Crosses at x = 2");
+    c.on_key(Key::F(4));
+    assert_eq!(c.input(), "x^2-4", "still there to change");
+    press(&mut c, "+1");
+    c.on_key(Key::F(2));
+    let View::Graph(g) = c.view() else { panic!() };
+    assert_eq!(g.lines(), ["x^2-4", "x^2-4+1"]);
+    // Nothing to draw says so.
+    let mut c = Calculator::new();
+    c.on_key(Key::F(2));
+    assert!(c.error().is_some());
+}
+
+#[test]
+fn bits_become_the_answer() {
+    let mut c = alg("5");
+    press(&mut c, "Pn");
+    c.on_key(Key::Enter);
+    assert_eq!(c.ans(), 250.0);
+    let mut c = alg("1/2");
+    c.on_key(Key::Char('P'));
+    assert!(c.error().is_some());
+}
+
+/// Names, functions, exact answers and curves are all there tomorrow.
+#[test]
+fn everything_named_is_saved() {
+    let mut c = Calculator::new();
+    for l in ["r=1/3", "w=5 km/h", "g(x)=h2(x)+r", "h2(x)=x^2", "g(x)=h2(x)+r", "t=20 c", "p=3/s", "p=3/(2 s)", "1/3 mi"] {
+        press(&mut c, "CC");
+        press(&mut c, l);
+        c.on_key(Key::Enter);
+    }
+    press(&mut c, "g");
+    c.on_key(Key::F(2));
+    let json = serde_json::to_string(&c.to_saved()).unwrap();
+    let mut d = Calculator::new();
+    d.load(serde_json::from_str(&json).unwrap()).unwrap();
+    assert_eq!(d.names().numbers.len(), c.names().numbers.len(), "{json}");
+    for ((n, a), (_, b)) in c.names().numbers.iter().zip(&d.names().numbers) {
+        assert_eq!((&a.num, a.dim), (&b.num, b.dim), "{n}");
+    }
+    assert_eq!(d.names().functions, c.names().functions);
+    assert_eq!(d.names().ans.num, c.names().ans.num);
+    assert_eq!(d.to_saved(), c.to_saved());
+}
+
+#[test]
+fn equals_and_spaces_are_typed() {
+    assert_eq!(alg("2+2=").ans(), 4.0);
+    let mut c = Calculator::new();
+    press(&mut c, "  5 ft");
+    assert_eq!(c.input(), "5 ft");
+    // C clears the line, and again clears the answer.
+    let mut c = alg("7");
+    press(&mut c, "12C");
+    assert_eq!((c.input(), c.ans()), ("", 7.0));
+    press(&mut c, "C");
+    assert_eq!(c.ans(), 0.0);
+}
+
+#[test]
+fn random_keys_on_every_screen() {
+    let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSM".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
+    let mut seed = 9u64;
+    let mut c = Calculator::new();
+    let mut seen = [0; 4];
+    for i in 0..60_000 {
+        if i % 300 == 0 {
+            // A curve to begin with: random keys seldom make one.
+            for _ in 0..3 {
+                c.on_key(Key::Backspace);
+            }
+            press(&mut c, "CC");
+            press(&mut c, ["x^2-2", "1/x", "sin(x)"][i / 300 % 3]);
+            c.on_key(Key::F(2));
+        }
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        c.on_key(all[(seed >> 33) as usize % all.len()]);
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3 }] += 1;
+        if i % 500 == 0 {
+            let mut d = Calculator::new();
+            let saved = serde_json::to_string(&c.to_saved()).unwrap();
+            d.load(serde_json::from_str(&saved).unwrap()).unwrap();
+            let (a, b) = (d.to_saved(), c.to_saved());
+            assert!((a.ans - b.ans).abs() <= 1e-14 * b.ans.abs(), "{} {}", a.ans, b.ans);
+            assert_eq!((a.exact, a.names, a.graphs), (b.exact, b.names, b.graphs));
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 100), "{seen:?}");
 }

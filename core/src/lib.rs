@@ -13,14 +13,23 @@
 
 extern crate alloc;
 
+pub mod big;
+pub mod bits;
 pub mod calculator;
+pub mod calculus;
+pub mod eval;
+pub mod expr;
 pub mod format;
 pub mod functions;
+pub mod graph;
 pub mod menu;
 pub mod parser;
 pub mod rpn;
+pub mod units;
 
 pub use calculator::{Action, Calculator, LoadError, Mode, Overlay, Saved, STATE_VERSION};
 
+#[cfg(test)]
+mod engine_tests;
 #[cfg(test)]
 mod tests;

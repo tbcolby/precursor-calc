@@ -6,6 +6,7 @@ use crate::functions::Func;
 pub enum MenuId {
     Math,
     Trig,
+    Algebra,
     More,
 }
 
@@ -14,17 +15,26 @@ impl MenuId {
     pub fn from_fkey(n: u8) -> Option<MenuId> {
         Some(match n {
             1 => MenuId::Math,
-            2 => MenuId::Trig,
             3 => MenuId::More,
             _ => return None,
         })
     }
 
+    /// The next page of functions; after the last one, none.
+    pub fn next(self) -> Option<MenuId> {
+        match self {
+            MenuId::Math => Some(MenuId::Trig),
+            MenuId::Trig => Some(MenuId::Algebra),
+            MenuId::Algebra | MenuId::More => None,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
-            MenuId::Math => "F1 Math",
-            MenuId::Trig => "F2 Trig",
-            MenuId::More => "F3 More",
+            MenuId::Math => "Functions 1 of 3",
+            MenuId::Trig => "Functions 2 of 3: angles",
+            MenuId::Algebra => "Functions 3 of 3: algebra",
+            MenuId::More => "More",
         }
     }
 
@@ -32,6 +42,7 @@ impl MenuId {
         match self {
             MenuId::Math => MATH,
             MenuId::Trig => TRIG,
+            MenuId::Algebra => ALGEBRA,
             MenuId::More => MORE,
         }
     }
@@ -45,6 +56,14 @@ impl MenuId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Func(Func),
+    /// Text to type.
+    Type(&'static str),
+    /// Everything there is to say about the last answer.
+    Details,
+    Bits,
+    /// The names that stand for something.
+    Names,
+    ForgetNames,
     ChangeSign,
     Store,
     Recall,
@@ -103,6 +122,19 @@ static TRIG: &[MenuItem] = &[
     f('0', Func::Asinh),
 ];
 
+static ALGEBRA: &[MenuItem] = &[
+    item('1', "solve(  as in x^2=2", MenuAction::Type("solve(")),
+    item('2', "diff(  slope, or its formula", MenuAction::Type("diff(")),
+    item('3', "int(  area: int(x^2,0,1)", MenuAction::Type("int(")),
+    item('4', "sum(  as in sum(k^2,k,1,9)", MenuAction::Type("sum(")),
+    item('5', "ncr(  ways to choose", MenuAction::Type("ncr(")),
+    item('6', "gcd(  biggest shared part", MenuAction::Type("gcd(")),
+    item('7', "root(  as in root(27,3)", MenuAction::Type("root(")),
+    item('8', "factor(  into primes", MenuAction::Type("factor(")),
+    item('9', "prime(  is it?", MenuAction::Type("prime(")),
+    item('0', "mod(  as clocks count", MenuAction::Type("mod(")),
+];
+
 static MORE: &[MenuItem] = &[
     f('1', Func::Abs),
     f('2', Func::Floor),
@@ -118,6 +150,10 @@ static MORE: &[MenuItem] = &[
     item('a', "DEG / RAD / GRAD", MenuAction::CycleAngle),
     item('b', "DEC / HEX / OCT / BIN", MenuAction::CycleBase),
     item('c', "Clear memory M0-M9", MenuAction::ClearMemory),
+    item('d', "All about the answer", MenuAction::Details),
+    item('p', "Bits of the answer", MenuAction::Bits),
+    item('n', "Names you have given", MenuAction::Names),
+    item('f', "Forget those names", MenuAction::ForgetNames),
     item('w', "Overwrite unreadable save", MenuAction::OverwriteSaved),
 ];
 
@@ -127,7 +163,7 @@ mod tests {
 
     #[test]
     fn keys_are_unique_per_menu() {
-        for m in [MenuId::Math, MenuId::Trig, MenuId::More] {
+        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::More] {
             let items = m.items();
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());

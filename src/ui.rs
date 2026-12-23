@@ -2,14 +2,16 @@
 //! panel resolution. One full redraw per key press (no timed redraws).
 
 
-use calc_core::calculator::Overlay;
+use calc_core::bits::Bits;
+use calc_core::calculator::{Overlay, Page, View};
+use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::functions::NumberBase;
 use calc_core::{Calculator, Mode};
 use gam::menu::*;
 use gam::GlyphStyle;
 use precursor_appkit::screen::{Screen, MARGIN};
 
-const FOOTER: &str = "F1 math  F2 trig  F3 more  ↑ old sums  F4 leave";
+const FOOTER: &str = "F1 functions  F2 graph  F3 more  ↑ old sums  F4 leave";
 
 /// Right-aligned single line ending at the right margin, top at `y`.
 fn text_right(screen: &Screen, y: isize, style: GlyphStyle, text: &str) {
@@ -39,13 +41,13 @@ fn big_value(screen: &Screen, y: isize, value: &str) {
 const HELP_ALG: [&str; 10] = [
     "Type a sum and press Enter.",
     "",
-    "355/113     2^10+24     7!",
-    "sqrt(2)*10     sin(30)     17%5",
-    "*2 carries on from the last answer.",
-    "↑ brings an old sum back.",
+    "1/3+1/4     100!     80+15%",
+    "60 mph in km/h     5 ft 11 in in cm",
+    "x^2=x+1     diff(x^3)     f(x)=x^2-2",
+    "sin(x) and F2 draws it.",
     "",
-    "M  algebra or RPN     C  clear",
-    "A  degrees, radians, gradians",
+    "D  all about the answer     P  its bits",
+    "M  algebra or RPN     C  clear     A  angles",
     "B  decimal, hex, octal, binary",
 ];
 
@@ -102,10 +104,13 @@ fn draw_tape(screen: &Screen, calc: &Calculator, top: isize, floor: isize) {
     let (left, right) = (EDGE + 14, w - EDGE - 14);
     let tape = calc.tape();
     let mark = calc.marked();
-    let show = |v: f64| {
-        let s = calc_core::format::format_number(v, calc.base());
+    let show = |h: &calc_core::calculator::HistoryEntry| {
+        let s = calc.printed(h);
+        if !h.answer.is_empty() {
+            return calc_core::format::ellipsize(&s, 34);
+        }
         // Long binary numbers would need several lines.
-        if s.chars().count() > 34 { calc_core::format::format_number(v, NumberBase::Decimal) } else { s }
+        if s.chars().count() > 34 { calc_core::format::format_number(h.result, NumberBase::Decimal) } else { s }
     };
     // Short sums share a line with their answer.
     let shared = |expr: &str, answer: &str| expr.chars().count() + answer.chars().count() <= 32;
@@ -115,7 +120,7 @@ fn draw_tape(screen: &Screen, calc: &Calculator, top: isize, floor: isize) {
     let mut frame = None;
     let mut first = newest;
     for i in (0..newest).rev() {
-        let answer = show(tape[i].result);
+        let answer = show(&tape[i]);
         let one = shared(&tape[i].expr, &answer);
         let height = if one { regular + 5 } else { regular + small + 6 };
         if y - height < top + 2 {
@@ -168,8 +173,231 @@ fn draw_tape(screen: &Screen, calc: &Calculator, top: isize, floor: isize) {
     }
 }
 
+/// The plane: a grid of dots, the axes, the curves and the cross.
+fn draw_graph(screen: &Screen, g: &Graph) {
+    let w = screen.size().x;
+    let top = screen.header(&g.title());
+    let bottom = screen.footer(if g.table { "↑↓ move  T graph  F4 back" } else { "←→ ↑↓ + -  R root  M peak  X meet  A area  S slope  T table" });
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let floor = bottom - regular - small - 6;
+    let whole = |y: isize, style, text: &str| screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + screen.line_height(style)), style, text);
+    whole(floor + 3, GlyphStyle::Bold, &g.place());
+    whole(floor + 3 + regular, GlyphStyle::Small, g.said());
+    if g.table {
+        return draw_table(screen, g, top + 6, floor);
+    }
+    let win = g.window();
+    let (left, high) = ((w - COLUMNS as isize) / 2, floor - top - 1);
+    let px = |x: f64| left + ((x - win.left) / (win.right - win.left) * (COLUMNS - 1) as f64).round().clamp(-9999.0, 9999.0) as isize;
+    let py = |y: f64| floor - 1 - ((y - win.low) / (win.high - win.low) * high as f64).round().clamp(-9999.0, 9999.0) as isize;
+    let right = left + COLUMNS as isize - 1;
+    let mut rects = Vec::new();
+    // The grid: one dot where two lines would cross, and a number where one meets the axis.
+    let (sx, sy) = (calc_core::graph::step(win.right - win.left), calc_core::graph::step((win.high - win.low) * 0.7));
+    let along = |from: f64, to: f64, by: f64| (0..40).map(move |i| ((from / by).ceil() + i as f64) * by).take_while(move |v| *v <= to);
+    for x in along(win.left, win.right, sx) {
+        for k in 0..high / 8 {
+            rects.push((Point::new(px(x), top + 4 + k * 8), Point::new(px(x), top + 4 + k * 8)));
+        }
+    }
+    for y in along(win.low, win.high, sy) {
+        for k in 0..COLUMNS as isize / 8 {
+            rects.push((Point::new(left + 3 + k * 8, py(y)), Point::new(left + 3 + k * 8, py(y))));
+        }
+    }
+    let (ax, ay) = (px(0.0), py(0.0));
+    // Numbers on the axes, kept in view when the axes are not. First, because
+    // text clears what is behind it.
+    let place = |v: f64| calc_core::format::format_decimal((v * 1e9).round() / 1e9);
+    let label_y = if (top + 4..floor - small).contains(&ay) { ay + 2 } else { floor - small };
+    let mut free = left;
+    for x in along(win.left, win.right, sx).filter(|x| x.abs() > sx / 2.0) {
+        let text = place(x);
+        let half = 4 * text.chars().count() as isize;
+        if px(x) - half > free && px(x) + half < right {
+            screen.text_in(Point::new(px(x) - half, label_y), Point::new(px(x) + half + 8, label_y + small), GlyphStyle::Small, &text);
+            free = px(x) + half + 6;
+        }
+    }
+    let label_x = if (left..right - 50).contains(&ax) { ax + 4 } else { left + 2 };
+    for y in along(win.low, win.high, sy).filter(|y| y.abs() > sy / 2.0) {
+        if py(y) > top + small && py(y) < floor - 2 * small {
+            screen.text_in(Point::new(label_x, py(y) - small / 2), Point::new(label_x + 70, py(y) + small / 2 + 1), GlyphStyle::Small, &place(y));
+        }
+    }
+    if (left..=right).contains(&ax) {
+        rects.push((Point::new(ax, top + 1), Point::new(ax, floor - 1)));
+    }
+    if (top..floor).contains(&ay) {
+        rects.push((Point::new(left, ay), Point::new(right, ay)));
+    }
+    // The area, as slanting lines between the curve and nothing.
+    let shade = match g.area() {
+        Area::None => None,
+        Area::From(a) => Some((a, g.x())),
+        Area::Between(a, b, _) => Some((a, b)),
+    };
+    let ys = &g.curves()[g.on()].ys;
+    if let Some((a, b)) = shade {
+        let (a, b) = (px(a.min(b)).max(left), px(a.max(b)).min(right));
+        for x in a..=b {
+            let y = ys[(x - left) as usize];
+            if y.is_finite() {
+                let (p, q) = (py(y).clamp(top + 1, floor - 1), ay.clamp(top + 1, floor - 1));
+                rects.extend((p.min(q)..=p.max(q)).filter(|v| (v + x) % 4 == 0).map(|v| (Point::new(x, v), Point::new(x, v))));
+            }
+        }
+    }
+    for (n, c) in g.curves().iter().enumerate() {
+        let mut last: Option<(f64, isize)> = None;
+        for (i, &y) in c.ys.iter().enumerate() {
+            if !y.is_finite() {
+                last = None;
+                continue;
+            }
+            let here = py(y);
+            let x = left + i as isize;
+            // From one side of the view to the other in a step is a pole, not a line.
+            let from = match last {
+                Some((v, p)) if !((v > win.high && y < win.low) || (v < win.low && y > win.high)) => p,
+                _ => here,
+            };
+            last = Some((y, here));
+            // Solid, dashes, dots.
+            if (n == 1 && i % 10 > 5) || (n == 2 && i % 5 > 1) {
+                continue;
+            }
+            let (a, b) = (from.min(here), from.max(here));
+            if b < top + 1 || a > floor - 1 {
+                continue;
+            }
+            // The one the cross is on is a little heavier.
+            let heavy = (n == g.on()) as isize;
+            rects.push((Point::new(x, a.max(top + 1)), Point::new((x + heavy).min(right), (b + heavy).min(floor - 1))));
+        }
+    }
+    screen.fill_rects(rects, PixelColor::Dark);
+    let (cx, cy) = (px(g.x()), py(g.y()));
+    if g.y().is_finite() && (top + 1..floor).contains(&cy) {
+        screen.fill_rects([(Point::new(cx - 4, cy - 4), Point::new(cx + 4, cy + 4))], PixelColor::Light);
+        screen.frame(Point::new(cx - 5, cy - 5), Point::new(cx + 5, cy + 5), 2);
+        screen.fill_rects([(Point::new(cx, cy), Point::new(cx, cy))], PixelColor::Dark);
+    } else if (left..=right).contains(&cx) {
+        screen.fill_rects((0..high / 6).map(|k| (Point::new(cx, top + 2 + k * 6), Point::new(cx, top + 4 + k * 6))), PixelColor::Dark);
+    }
+}
+
+fn draw_table(screen: &Screen, g: &Graph, top: isize, floor: isize) {
+    let w = screen.size().x;
+    let regular = screen.line_height(GlyphStyle::Regular) + 5;
+    let n = ((floor - top) / regular - 1).max(3) as usize;
+    let wide = (w - 2 * MARGIN) / (g.curves().len() as isize + 1);
+    let cell = |i: usize, y: isize, style, text: &str| screen.text_right(Point::new(MARGIN + wide * (i as isize + 1) - 4, y), (wide - 6) as u16, style, text);
+    cell(0, top, GlyphStyle::Bold, "x");
+    for (i, c) in g.curves().iter().enumerate() {
+        cell(i + 1, top, GlyphStyle::Bold, &calc_core::format::ellipsize(&c.text, (wide / 9) as usize));
+    }
+    screen.line(Point::new(MARGIN, top + regular - 3), Point::new(w - MARGIN, top + regular - 3));
+    for (i, row) in g.rows(n).iter().enumerate() {
+        let y = top + regular * (i as isize + 1);
+        for (j, text) in row.iter().enumerate() {
+            cell(j, y, GlyphStyle::Regular, text);
+        }
+        if i == n / 2 {
+            screen.frame(Point::new(MARGIN, y - 2), Point::new(w - MARGIN, y + regular - 4), 1);
+        }
+    }
+}
+
+/// Sixty-four switches, eight to a row, and what they add up to.
+fn draw_bits(screen: &Screen, b: &Bits) {
+    let w = screen.size().x;
+    let top = screen.header(&format!("Bits   {} wide, {} on", b.width(), b.ones()));
+    let bottom = screen.footer("Space flip  W width  N not  L R shift  O round  F4 back");
+    let rows = b.width() as isize / 8;
+    let regular = screen.line_height(GlyphStyle::Regular);
+    let small = screen.line_height(GlyphStyle::Small);
+    const CELL: isize = 32;
+    let left = (w - 8 * CELL) / 2 + 10;
+    let (mut dark, mut light) = (Vec::new(), Vec::new());
+    for bit in 0..b.width() as isize {
+        let (x, y) = (left + (7 - bit % 8) * CELL, top + 8 + (rows - 1 - bit / 8) * CELL);
+        dark.push((Point::new(x, y), Point::new(x + CELL - 5, y + CELL - 5)));
+        if !b.is_set(bit as u32) {
+            light.push((Point::new(x + 1, y + 1), Point::new(x + CELL - 6, y + CELL - 6)));
+        }
+        if bit % 8 == 7 {
+            screen.text_right(Point::new(left - 6, y + 8), 30, GlyphStyle::Small, &bit.to_string());
+        }
+    }
+    screen.fill_rects(dark, PixelColor::Dark);
+    screen.fill_rects(light, PixelColor::Light);
+    let at = b.at() as isize;
+    let (x, y) = (left + (7 - at % 8) * CELL, top + 8 + (rows - 1 - at / 8) * CELL);
+    screen.frame(Point::new(x - 3, y - 3), Point::new(x + CELL - 2, y + CELL - 2), 2);
+    let mut y = top + 16 + rows * CELL;
+    let (signed, unsigned) = (b.signed().to_string(), b.unsigned().to_string());
+    let mut lines = vec![("Number", unsigned.clone())];
+    if signed != unsigned {
+        lines.push(("Signed", signed));
+    }
+    lines.extend([("Hex", b.hex()), ("Octal", b.octal()), ("Letters", b.letters()), ("This bit", format!("{at}, worth {}", 1u64 << at))]);
+    for (name, text) in lines {
+        if y + regular > bottom {
+            break;
+        }
+        screen.text_in(Point::new(MARGIN + 4, y + 2), Point::new(80, y + 2 + small), GlyphStyle::Small, name);
+        screen.text_in(Point::new(84, y), Point::new(w - MARGIN, y + regular), GlyphStyle::Regular, &text);
+        y += regular + 3;
+    }
+}
+
+/// Headings and what goes under them, broken anywhere: a number has no spaces.
+fn draw_page(screen: &Screen, p: &Page) {
+    const ACROSS: usize = 34;
+    let top = screen.header(&p.title) + 4;
+    let bottom = screen.footer("↑↓ ←→ read on   F4 back");
+    let (regular, w) = (screen.line_height(GlyphStyle::Regular), screen.size().x);
+    let mut lines: Vec<(GlyphStyle, String)> = Vec::new();
+    for (head, text) in &p.parts {
+        if !head.is_empty() {
+            lines.push((GlyphStyle::Bold, head.clone()));
+        }
+        let mut rest: Vec<char> = text.chars().collect();
+        while rest.len() > ACROSS {
+            let cut = rest[..=ACROSS].iter().rposition(|c| *c == ' ').filter(|c| *c > ACROSS / 2).unwrap_or(ACROSS);
+            let next = rest.split_off(cut);
+            lines.push((GlyphStyle::Monospace, rest.into_iter().collect()));
+            rest = next.into_iter().skip_while(|c| *c == ' ').collect();
+        }
+        lines.push((GlyphStyle::Monospace, rest.into_iter().collect()));
+        lines.push((GlyphStyle::Small, String::new()));
+    }
+    let fits = ((bottom - top) / (regular + 2)) as usize;
+    let first = p.top.min(lines.len().saturating_sub(fits));
+    for (i, (style, text)) in lines.iter().skip(first).take(fits).enumerate() {
+        let y = top + i as isize * (regular + 2);
+        screen.text_in(Point::new(MARGIN + 4, y), Point::new(w - 2, y + regular), *style, text);
+    }
+}
+
 pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
     screen.clear();
+    match calc.view() {
+        View::Sums => {}
+        View::Graph(g) => {
+            draw_graph(screen, g);
+            return screen.flush();
+        }
+        View::Bits(b) => {
+            draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Page(p) => {
+            draw_page(screen, p);
+            return screen.flush();
+        }
+    }
     let top = screen.header(&format!("Calculator   {}", calc.status_line()));
     let mut bottom = screen.footer(FOOTER);
     let small = screen.line_height(GlyphStyle::Small);
@@ -189,7 +417,16 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
             let so_far = calc.so_far();
             match calc.error() {
                 Some(e) => text_right(screen, y, GlyphStyle::Bold, e),
-                None => row(screen, y, GlyphStyle::Large, if so_far.is_some() { "so far" } else { "ans" }, &calc_core::format::format_number(so_far.unwrap_or(calc.ans()), calc.base())),
+                None => {
+                    let typing = so_far.is_some();
+                    let (answer, aside) = calc.answer();
+                    row(screen, y, GlyphStyle::Large, if typing { "so far" } else { "ans" }, so_far.as_ref().unwrap_or(&answer));
+                    let aside = if typing || !calc.input().is_empty() { calc.hint() } else { &aside };
+                    if !aside.is_empty() {
+                        y -= small;
+                        text_right(screen, y, GlyphStyle::Small, aside);
+                    }
+                }
             }
             y -= regular + 2;
             let (before, after) = calc.input_at_cursor();
@@ -217,7 +454,7 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         Overlay::None => {}
         Overlay::Menu(menu) => {
             let items: Vec<String> = menu.items().iter().map(|i| format!("{}  {}", i.key, i.text())).collect();
-            draw_box(screen, top, menu.title(), &items, "key: choose   F4/Bksp: close");
+            draw_box(screen, top, menu.title(), &items, if menu.next().is_some() { "key: choose   → or F1: next page   F4: close" } else { "key: choose   F4: close" });
         }
         Overlay::Store => draw_box(screen, top, "Store X / ans", &[String::from("0-9  register M0-M9")], "F4/Bksp: cancel"),
         Overlay::Recall => {

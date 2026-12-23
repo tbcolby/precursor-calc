@@ -4,6 +4,7 @@
 //! the RPN stack and memory registers never hold NaN or infinity (which
 //! `serde_json` cannot round-trip).
 
+use alloc::string::String;
 use core::f64::consts::{E, PI};
 
 /// Angle unit for trig functions.
@@ -571,17 +572,23 @@ pub enum CalcError {
     Overflow,
     Parse,
     Syntax,
+    /// A name that stands for nothing yet.
+    Unknown(String),
+    /// Something only this line could have caused.
+    Say(String),
 }
 
 impl CalcError {
-    pub fn message(&self) -> &'static str {
-        match self {
-            CalcError::DivideByZero => "Error: divide by zero",
+    pub fn message(&self) -> String {
+        String::from(match self {
+            CalcError::DivideByZero => "Can't divide by zero",
             CalcError::Domain(msg) => msg,
-            CalcError::Overflow => "Error: overflow",
-            CalcError::Parse => "Error: can't parse",
-            CalcError::Syntax => "Error: syntax",
-        }
+            CalcError::Overflow => "Too big to work out",
+            CalcError::Parse => "Can't read that",
+            CalcError::Syntax => "Something is missing",
+            CalcError::Unknown(name) => return alloc::format!("I don't know {name}"),
+            CalcError::Say(text) => text,
+        })
     }
 }
 

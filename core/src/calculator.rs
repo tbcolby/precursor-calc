@@ -9,13 +9,18 @@ use precursor_appkit_core::keys::Key;
 use serde::{Deserialize, Serialize};
 
 use crate::format::{ellipsize, format_exact, format_number};
+use crate::big::{pi_digits, Rat};
+use crate::bits::Bits;
+use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
+use crate::graph::{can_plot, Graph};
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
 use crate::rpn::RpnStack;
 
 /// Bump when [`Saved`] changes incompatibly.
-pub const STATE_VERSION: u32 = 1;
+/// 2: names, functions, graphs, and answers in words. A version 1 record still loads.
+pub const STATE_VERSION: u32 = 2;
 /// Longest algebraic input, in characters.
 pub const MAX_INPUT: usize = 120;
 /// History entries kept in memory.
@@ -31,6 +36,29 @@ pub enum Mode {
 }
 
 /// What is drawn over the main display.
+/// Text to read, over the whole screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub title: String,
+    /// A heading and what goes under it.
+    pub parts: Vec<(String, String)>,
+    pub top: usize,
+}
+
+impl Page {
+    /// Further down than this there is nothing.
+    fn most(&self) -> usize { self.parts.iter().map(|p| 3 + p.1.chars().count() / 25).sum() }
+}
+
+/// What fills the screen.
+#[derive(Clone, Debug)]
+pub enum View {
+    Sums,
+    Graph(alloc::boxed::Box<Graph>),
+    Bits(Bits),
+    Page(Page),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
     None,
@@ -52,6 +80,9 @@ pub enum Action {
 pub struct HistoryEntry {
     pub expr: String,
     pub result: f64,
+    /// The answer as printed, when it is more than a rounded number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub answer: String,
 }
 
 /// Persisted state. Field names of the version-0 format (`mode`, `angle_mode`,
@@ -69,6 +100,11 @@ pub struct Saved {
     pub stack: [f64; 4],
     pub last_x: f64,
     pub history: Vec<HistoryEntry>,
+    /// The last answer in full, to type.
+    pub exact: String,
+    /// `r=4` and `f(x)=x^2`, oldest first.
+    pub names: Vec<String>,
+    pub graphs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,23 +113,31 @@ pub enum LoadError {
     NewerVersion(u32),
 }
 
+/// Whether the rounded answer is that of the full one. Reading a number back
+/// may miss its last digit, and one too big for an f64 is saved as 0.
+fn same(full: f64, rounded: f64) -> bool { (full - rounded).abs() <= 1e-14 * rounded.abs() || (rounded == 0.0 && !full.is_finite()) }
+
 fn clean(v: f64) -> f64 { if v.is_finite() { v } else { 0.0 } }
 
 pub struct Calculator {
     mode: Mode,
-    angle: AngleMode,
     base: NumberBase,
+    /// The last answer, the angle mode, and every name.
+    names: Names,
+    graphs: Vec<String>,
+    view: View,
+    /// What the last line came to, when that is more than a number.
+    last: Option<Answer>,
     input: String,
     /// Where typing goes, as a byte index into `input`.
     at: usize,
-    ans: f64,
     rpn: RpnStack,
     memory: [f64; 10],
     history: Vec<HistoryEntry>,
     /// Index into `history` while browsing with Up/Down.
     browse: Option<usize>,
     overlay: Overlay,
-    error: Option<&'static str>,
+    error: Option<String>,
     overwrite_requested: bool,
 }
 
@@ -105,11 +149,13 @@ impl Calculator {
     pub fn new() -> Self {
         Self {
             mode: Mode::Algebraic,
-            angle: AngleMode::Degrees,
             base: NumberBase::Decimal,
+            names: Names::default(),
+            graphs: Vec::new(),
+            view: View::Sums,
+            last: None,
             input: String::new(),
             at: 0,
-            ans: 0.0,
             rpn: RpnStack::new(),
             memory: [0.0; 10],
             history: Vec::new(),
@@ -124,7 +170,11 @@ impl Calculator {
 
     pub fn mode(&self) -> Mode { self.mode }
 
-    pub fn angle(&self) -> AngleMode { self.angle }
+    pub fn angle(&self) -> AngleMode { self.names.angle }
+
+    pub fn view(&self) -> &View { &self.view }
+
+    pub fn names(&self) -> &Names { &self.names }
 
     pub fn base(&self) -> NumberBase { self.base }
 
@@ -133,15 +183,71 @@ impl Calculator {
     /// The input split where the cursor is.
     pub fn input_at_cursor(&self) -> (&str, &str) { self.input.split_at(self.at) }
 
-    pub fn ans(&self) -> f64 { self.ans }
+    pub fn ans(&self) -> f64 { self.names.ans.num.to_f64() }
+
+    /// The last answer for the big display, and a smaller line that adds to it.
+    pub fn answer(&self) -> (String, String) {
+        match &self.last {
+            Some(a @ Answer::Roots { note, .. }) => return (self.words(a), String::from(*note)),
+            Some(a @ Answer::Formula { .. }) => return (self.words(a), "D shows the steps".into()),
+            Some(a @ (Answer::Words(_) | Answer::Function(_))) => return (self.words(a), String::new()),
+            Some(Answer::InBase(v, b)) => return (v.text(*b), v.text(NumberBase::Decimal)),
+            Some(Answer::Value(_) | Answer::Named(..)) | None => {}
+        }
+        let v = &self.names.ans;
+        (v.text(self.base), Self::aside(v))
+    }
+
+    /// A fraction, or how many digits are not on the screen.
+    fn aside(v: &Value) -> String {
+        if let Some(f) = v.fraction() {
+            return format!("= {f}");
+        }
+        match v.shown_num() {
+            Num::Exact(r) if r.is_whole() && r.top().bits() > 66 => format!("{} digits: D shows them all", r.top().text().len()),
+            _ => String::new(),
+        }
+    }
+
+    /// An answer on one line.
+    fn words(&self, a: &Answer) -> String {
+        match a {
+            Answer::Value(v) | Answer::Named(_, v) => v.text(self.base),
+            Answer::InBase(v, b) => v.text(*b),
+            Answer::Roots { name, roots, .. } => {
+                let all: Vec<&str> = roots.iter().map(|r| r.0.as_str()).collect();
+                format!("{name} = {}", all.join(", "))
+            }
+            Answer::Formula { node, .. } => node.text(),
+            Answer::Words(w) => w.clone(),
+            Answer::Function(_) => "kept".into(),
+        }
+    }
 
     /// What the input comes to so far, if it is a sum that makes sense already.
-    pub fn so_far(&self) -> Option<f64> {
+    pub fn so_far(&self) -> Option<String> {
         let plain = self.input.trim().parse::<f64>().is_ok();
         if plain || self.input.trim().is_empty() {
             return None;
         }
-        parser::calculate(&self.prepared(), self.ans, self.angle).ok()
+        let text = self.prepared();
+        // These can take a while: not on every key.
+        if ["solve", "int(", "sum(", "prod(", "prime", "factor", "diff"].iter().any(|w| text.contains(w)) {
+            return None;
+        }
+        match self.names.answer(&text).ok()? {
+            a @ (Answer::Value(_) | Answer::InBase(..) | Answer::Named(..)) => Some(self.words(&a)),
+            _ => None,
+        }
+    }
+
+    /// What pressing Enter or F2 would do, when it isn't plain.
+    pub fn hint(&self) -> &'static str {
+        let text = self.prepared();
+        if !can_plot(&self.names, &text) {
+            return "";
+        }
+        if text.contains('=') { "Enter solves it, F2 draws it" } else { "F2 draws it" }
     }
 
     /// Every sum on the tape, oldest first.
@@ -156,7 +262,7 @@ impl Calculator {
 
     pub fn overlay(&self) -> Overlay { self.overlay }
 
-    pub fn error(&self) -> Option<&'static str> { self.error }
+    pub fn error(&self) -> Option<&str> { self.error.as_deref() }
 
     /// The `n` most recent history lines, oldest first, at most `width`
     /// characters each. A long expression is cut short, never its result.
@@ -165,7 +271,7 @@ impl Calculator {
         self.history[start..]
             .iter()
             .map(|h| {
-                let mut result = format_number(h.result, self.base);
+                let mut result = self.printed(h);
                 if result.chars().count() + 9 > width {
                     result = format_number(h.result, NumberBase::Decimal); // long binary
                 }
@@ -175,6 +281,12 @@ impl Calculator {
             .collect()
     }
 
+    /// The answer to a sum on the tape.
+    pub fn printed(&self, h: &HistoryEntry) -> String {
+        // In another base a plain number is shown in that base, printed or not.
+        if h.answer.is_empty() { format_number(h.result, self.base) } else { h.answer.clone() }
+    }
+
     /// One-line mode summary for the header.
     pub fn status_line(&self) -> String {
         let mode = match self.mode {
@@ -182,7 +294,7 @@ impl Calculator {
             Mode::Rpn => "RPN",
         };
         let mem = if self.memory.iter().any(|&v| v != 0.0) { " M" } else { "" };
-        format!("{} {} {}{}", mode, self.angle.label(), self.base.label(), mem)
+        format!("{} {} {}{}", mode, self.names.angle.label(), self.base.label(), mem)
     }
 
     /// Display text of an RPN register (X shows the number being typed).
@@ -202,14 +314,27 @@ impl Calculator {
         Saved {
             version: STATE_VERSION,
             mode: if self.mode == Mode::Rpn { 1 } else { 0 },
-            angle_mode: self.angle.to_u8(),
+            angle_mode: self.names.angle.to_u8(),
             number_base: self.base.to_u8(),
             memory: self.memory.map(clean),
-            ans: clean(self.ans),
+            ans: clean(self.ans()),
             stack: self.rpn.stack().map(clean),
             last_x: clean(self.rpn.last_x()),
             history: self.history[start..].iter().filter(|h| h.result.is_finite()).cloned().collect(),
+            exact: self.names.ans.typed(),
+            names: self.named().into_iter().map(|(n, v)| format!("{n}={v}")).collect(),
+            graphs: match &self.view {
+                View::Graph(g) => g.lines(),
+                _ => self.graphs.clone(),
+            },
         }
+    }
+
+    /// What each name stands for, as it would be typed.
+    fn named(&self) -> Vec<(String, String)> {
+        let numbers = self.names.numbers.iter().map(|(n, v)| (n.clone(), v.typed()));
+        let functions = self.names.functions.iter().map(|f| (format!("{}({})", f.name, f.params.join(",")), f.body.text()));
+        numbers.chain(functions).collect()
     }
 
     /// Replace state from a save. Non-finite numbers become 0.
@@ -219,10 +344,25 @@ impl Calculator {
         }
         *self = Self::new();
         self.mode = if s.mode == 1 { Mode::Rpn } else { Mode::Algebraic };
-        self.angle = AngleMode::from_u8(s.angle_mode);
+        self.names.angle = AngleMode::from_u8(s.angle_mode);
+        // Functions may use one another in any order, so go round until no more fit.
+        let mut left = s.names;
+        loop {
+            let before = left.len();
+            left.retain(|l| self.names.enter(l).is_err());
+            if left.is_empty() || left.len() == before {
+                break;
+            }
+        }
+        self.graphs = s.graphs;
         self.base = NumberBase::from_u8(s.number_base);
         self.memory = s.memory.map(clean);
-        self.ans = clean(s.ans);
+        let ans = clean(s.ans);
+        // The full answer, unless an older app has been at the rounded one since.
+        self.names.ans = match self.names.answer(&s.exact) {
+            Ok(Answer::Value(v)) if same(v.num.to_f64(), ans) => v,
+            _ => Value::from(ans),
+        };
         self.rpn = RpnStack::from_registers(s.stack, s.last_x);
         self.history = s.history.into_iter().filter(|h| h.result.is_finite()).collect();
         let excess = self.history.len().saturating_sub(HISTORY_MAX);
@@ -234,6 +374,10 @@ impl Calculator {
 
     pub fn on_key(&mut self, key: Key) -> Action {
         self.error = None;
+        if !matches!(self.view, View::Sums) {
+            self.on_view_key(key);
+            return Action::Stay;
+        }
         match self.overlay {
             Overlay::Menu(menu) => {
                 self.on_menu_key(menu, key);
@@ -254,9 +398,19 @@ impl Calculator {
 
     fn on_menu_key(&mut self, menu: MenuId, key: Key) {
         match key {
+            // The same key again turns the page, and after the last one closes.
+            Key::F(1) if menu != MenuId::More => self.overlay = menu.next().map_or(Overlay::None, Overlay::Menu),
+            Key::Right if menu.next().is_some() => self.overlay = menu.next().map_or(Overlay::None, Overlay::Menu),
+            Key::Left => {
+                self.overlay = Overlay::Menu(match menu {
+                    MenuId::Algebra => MenuId::Trig,
+                    MenuId::Trig => MenuId::Math,
+                    m => m,
+                })
+            }
             Key::F(n) => match MenuId::from_fkey(n) {
                 Some(m) if m != menu => self.overlay = Overlay::Menu(m),
-                _ => self.overlay = Overlay::None, // same F-key again, or F4
+                _ => self.overlay = Overlay::None,
             },
             Key::Backspace => self.overlay = Overlay::None,
             Key::Char(c) => {
@@ -288,13 +442,16 @@ impl Calculator {
     fn on_main_key(&mut self, key: Key) -> Action {
         match key {
             Key::F(4) => return Action::Leave,
+            Key::F(2) => self.draw_graph(),
+            Key::Char('D') => self.details(),
+            Key::Char('P') => self.bits(),
             Key::F(n) => {
                 if let Some(m) = MenuId::from_fkey(n) {
                     self.overlay = Overlay::Menu(m);
                 }
             }
             Key::Char('M') => self.toggle_mode(),
-            Key::Char('A') => self.angle = self.angle.cycle(),
+            Key::Char('A') => self.names.angle = self.names.angle.cycle(),
             Key::Char('B') => self.base = self.base.cycle(),
             Key::Char('S') => self.overlay = Overlay::Store,
             Key::Char('K') => self.overlay = Overlay::Recall,
@@ -309,7 +466,7 @@ impl Calculator {
 
     fn alg_key(&mut self, key: Key) {
         match key {
-            Key::Enter | Key::Char('=') => self.alg_evaluate(),
+            Key::Enter => self.alg_evaluate(),
             Key::Backspace => {
                 if let Some(c) = self.input[..self.at].chars().next_back() {
                     self.at -= c.len_utf8();
@@ -317,10 +474,8 @@ impl Calculator {
                 }
                 self.browse = None;
             }
-            Key::Char(' ') => {
-                self.set_input(String::new());
-                self.browse = None;
-            }
+            // A space is for `60 mph in km/h`; it means nothing at the start.
+            Key::Char(' ') if self.at == 0 => {}
             Key::Left => self.at -= self.input[..self.at].chars().next_back().map_or(0, char::len_utf8),
             Key::Right => self.at += self.input[self.at..].chars().next().map_or(0, char::len_utf8),
             Key::Up => self.browse_history(-1),
@@ -397,7 +552,7 @@ impl Calculator {
     fn rpn_unary(&mut self, f: Func) -> Result<(), CalcError> {
         self.rpn.finish_entry();
         let x = self.rpn.x();
-        let r = self.rpn.apply_unary(f, self.angle);
+        let r = self.rpn.apply_unary(f, self.names.angle);
         if r.is_ok() && !f.is_constant() {
             let x = format_number(x, NumberBase::Decimal);
             let text = match f {
@@ -411,7 +566,11 @@ impl Calculator {
 
     /// Put a line on the tape.
     fn print(&mut self, expr: String, result: f64) {
-        self.history.push(HistoryEntry { expr, result });
+        self.print_words(expr, result, String::new());
+    }
+
+    fn print_words(&mut self, expr: String, result: f64, answer: String) {
+        self.history.push(HistoryEntry { expr, result, answer });
         if self.history.len() > HISTORY_MAX {
             self.history.remove(0);
         }
@@ -437,6 +596,20 @@ impl Calculator {
                     self.show(r);
                 }
             },
+            MenuAction::Type(text) => {
+                if self.mode == Mode::Rpn {
+                    self.toggle_mode();
+                }
+                self.alg_insert(text);
+            }
+            MenuAction::Details => self.details(),
+            MenuAction::Bits => self.bits(),
+            MenuAction::Names => self.list_names(),
+            MenuAction::ForgetNames => {
+                self.names.numbers.clear();
+                self.names.functions.clear();
+                self.graphs.clear();
+            }
             MenuAction::ChangeSign => match self.mode {
                 Mode::Algebraic => {
                     if self.input.is_empty() {
@@ -454,7 +627,7 @@ impl Calculator {
             MenuAction::Recall => self.overlay = Overlay::Recall,
             MenuAction::ClearMemory => self.memory = [0.0; 10],
             MenuAction::ToggleMode => self.toggle_mode(),
-            MenuAction::CycleAngle => self.angle = self.angle.cycle(),
+            MenuAction::CycleAngle => self.names.angle = self.names.angle.cycle(),
             MenuAction::CycleBase => self.base = self.base.cycle(),
             MenuAction::OverwriteSaved => self.overwrite_requested = true,
         }
@@ -509,14 +682,181 @@ impl Calculator {
             return self.browse_history(-1);
         }
         let expr = self.prepared();
-        match parser::calculate(&expr, self.ans, self.angle) {
-            Ok(v) => {
-                self.ans = v;
-                self.print(expr, v);
+        match self.names.enter(&expr) {
+            Ok(a) => {
+                // Only what a rounded number can't say is printed in words.
+                let rounded = clean(self.ans());
+                let words = match &a {
+                    Answer::Value(v) if v.is_plain() && v.fraction().is_none() && v.text(NumberBase::Decimal) == format_number(rounded, NumberBase::Decimal) => String::new(),
+                    Answer::Value(v) => v.fraction().filter(|_| v.is_plain()).unwrap_or(v.text(NumberBase::Decimal)),
+                    a => self.words(a),
+                };
+                self.print_words(expr, rounded, ellipsize(&words, 60));
+                self.last = Some(a);
                 self.set_input(String::new());
                 self.browse = None;
             }
             Err(e) => self.error = Some(e.message()),
+        }
+    }
+
+    // ---- the other screens ----
+
+    /// Draw what is typed, with the curves from before; with nothing typed, just those.
+    fn draw_graph(&mut self) {
+        let text = self.prepared();
+        let mut lines = self.graphs.clone();
+        if !text.trim().is_empty() {
+            let line = String::from(text.trim());
+            lines.retain(|l| *l != line);
+            lines.push(line);
+        }
+        let first = lines.len().saturating_sub(crate::graph::MOST);
+        lines.drain(..first);
+        let made = Graph::new(&self.names, &lines).or_else(|e| match lines.last() {
+            // An old curve may use a name that is gone. The new one can stand alone.
+            Some(l) if lines.len() > 1 => Graph::new(&self.names, core::slice::from_ref(l)),
+            _ => Err(e),
+        });
+        match made {
+            Ok(g) => {
+                self.graphs = g.lines();
+                self.view = View::Graph(alloc::boxed::Box::new(g));
+            }
+            Err(e) => self.error = Some(e.message()),
+        }
+    }
+
+    fn bits(&mut self) {
+        let v = match self.mode {
+            Mode::Algebraic => self.names.ans.shown_num(),
+            Mode::Rpn => Num::Real(self.current_value()),
+        };
+        let whole = match &v {
+            Num::Exact(r) => r.to_i64().or_else(|| r.top().to_u64().filter(|_| r.is_whole() && !r.is_negative()).map(|v| v as i64)),
+            Num::Real(v) => Some(*v as i64).filter(|w| *w as f64 == *v),
+        };
+        match whole {
+            Some(v) => self.view = View::Bits(Bits::new(v)),
+            None => self.error = Some("Only whole numbers have bits to flip".into()),
+        }
+    }
+
+    fn list_names(&mut self) {
+        let parts = self.named();
+        if parts.is_empty() {
+            self.error = Some("None yet. Try r=4 or f(x)=x^2".into());
+        } else {
+            self.view = View::Page(Page { title: "Names".into(), parts, top: 0 });
+        }
+    }
+
+    /// Everything there is to say about the last answer.
+    fn details(&mut self) {
+        if self.mode == Mode::Rpn {
+            self.toggle_mode();
+        }
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut title = String::from("All about the answer");
+        let mut add = |h: &str, t: String| parts.push((h.into(), t));
+        match &self.last {
+            Some(Answer::Formula { node, steps, note }) => {
+                title = "Step by step".into();
+                for (rule, line) in steps {
+                    add(rule, line.clone());
+                }
+                add("So the answer is", node.text());
+                if !note.is_empty() {
+                    add("", String::from(*note));
+                }
+            }
+            Some(Answer::Roots { name, roots, note }) => {
+                title = "Answers".into();
+                for (text, v) in roots {
+                    let rounded = format_number(*v, NumberBase::Decimal);
+                    let more = if v.is_nan() || rounded == *text { String::new() } else { format!("about {rounded}") };
+                    add("", format!("{name} = {text}"));
+                    if !more.is_empty() {
+                        add("", more);
+                    }
+                }
+                if !note.is_empty() {
+                    add("", String::from(*note));
+                }
+            }
+            _ => about(&self.names.ans, &mut add),
+        }
+        self.view = View::Page(Page { title, parts, top: 0 });
+    }
+
+    fn on_view_key(&mut self, key: Key) {
+        let close = matches!(key, Key::F(4) | Key::Backspace);
+        match &mut self.view {
+            View::Sums => {}
+            View::Page(p) => match key {
+                Key::Down => p.top = (p.top + 1).min(p.most()),
+                Key::Up => p.top = p.top.saturating_sub(1),
+                Key::Right | Key::Char(' ') => p.top = (p.top + 12).min(p.most()),
+                Key::Left => p.top = p.top.saturating_sub(12),
+                _ if close || key == Key::Enter => self.view = View::Sums,
+                _ => {}
+            },
+            View::Bits(b) => match key {
+                Key::Left => b.go(1),
+                Key::Right => b.go(-1),
+                Key::Up => b.go(8),
+                Key::Down => b.go(-8),
+                Key::Enter => {
+                    // What is on the screen becomes the answer.
+                    let v = b.unsigned();
+                    self.names.ans = Value::from(Rat::new(false, crate::big::Nat::from(v), crate::big::Nat::one()).unwrap_or(Rat::zero()));
+                    self.last = None;
+                    if self.mode == Mode::Rpn {
+                        self.rpn.push_value(v as f64);
+                    }
+                    self.view = View::Sums;
+                }
+                Key::Char(c) => {
+                    b.key(c);
+                }
+                _ if close => self.view = View::Sums,
+                _ => {}
+            },
+            View::Graph(g) => match key {
+                _ if close || key == Key::F(2) => {
+                    self.graphs = g.lines();
+                    self.view = View::Sums;
+                }
+                Key::Left if g.table => {}
+                Key::Right if g.table => {}
+                Key::Up if g.table => g.go_row(-1),
+                Key::Down if g.table => g.go_row(1),
+                Key::Left => g.go(-4),
+                Key::Right => g.go(4),
+                Key::Char(',') => g.go(-1),
+                Key::Char('.') => g.go(1),
+                Key::Up => g.next_curve(-1),
+                Key::Down => g.next_curve(1),
+                Key::Char(c) => match c.to_ascii_lowercase() {
+                    '+' | '=' | 'i' => g.zoom(0.5),
+                    '-' | 'o' => g.zoom(2.0),
+                    'f' | ' ' => g.fit(),
+                    'r' => g.to_root(),
+                    'm' => g.to_turn(),
+                    'x' => g.to_crossing(),
+                    'a' => g.mark_area(),
+                    's' => g.slope(),
+                    't' => g.table = !g.table,
+                    'd' => {
+                        if !g.remove() {
+                            self.graphs.clear();
+                            self.view = View::Sums;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
         }
     }
 
@@ -542,7 +882,7 @@ impl Calculator {
 
     fn current_value(&mut self) -> f64 {
         match self.mode {
-            Mode::Algebraic => self.ans,
+            Mode::Algebraic => clean(self.ans()),
             Mode::Rpn => {
                 self.rpn.finish_entry();
                 self.rpn.x()
@@ -576,14 +916,19 @@ impl Calculator {
                 self.rpn.finish_entry();
                 // Carry ans over only if it isn't already in X, so toggling
                 // back and forth doesn't keep pushing the stack.
-                if self.rpn.x() != self.ans {
-                    self.rpn.push_value(self.ans);
+                let ans = clean(self.ans());
+                if self.rpn.x() != ans {
+                    self.rpn.push_value(ans);
                 }
                 self.mode = Mode::Rpn;
             }
             Mode::Rpn => {
                 self.rpn.finish_entry();
-                self.ans = self.rpn.x();
+                // The same number, so keep the exact one.
+                if self.rpn.x() != self.ans() {
+                    self.names.ans = Value::from(self.rpn.x());
+                    self.last = None;
+                }
                 self.mode = Mode::Algebraic;
             }
         }
@@ -592,13 +937,95 @@ impl Calculator {
     fn clear_all(&mut self) {
         match self.mode {
             Mode::Algebraic => {
+                // The line first, and then the answer.
+                if self.input.is_empty() {
+                    self.names.ans = Value::from(Rat::zero());
+                    self.last = None;
+                }
                 self.set_input(String::new());
-                self.ans = 0.0;
                 self.browse = None;
             }
             Mode::Rpn => self.rpn.clear_all(),
         }
     }
+}
+
+/// The parts of a number's page.
+fn about(v: &Value, add: &mut dyn FnMut(&str, String)) {
+    let n = v.shown_num();
+    let unit = if v.is_plain() { String::new() } else { format!(" {}", v.unit_label()) };
+    let Num::Exact(r) = &n else {
+        let x = n.to_f64();
+        add("Rounded, with all the digits it has", format!("{}{unit}", format_exact(x)));
+        if x == core::f64::consts::PI {
+            add("Pi goes on. The first thousand digits", pi_digits(1000));
+        } else if let Some((a, b)) = near_fraction(x) {
+            add("Very close to", format!("{a}/{b}"));
+        }
+        return;
+    };
+    add("Exactly", format!("{}{unit}", r.text()));
+    if r.is_whole() {
+        let digits = r.top().text().len();
+        if digits > 6 {
+            add("Digits", format!("{digits}"));
+        }
+        if let Some(m) = r.top().to_u64() {
+            if m > 1 {
+                let f = factors(m);
+                let text: Vec<String> = f.iter().map(|&(p, k)| if k == 1 { format!("{p}") } else { format!("{p}^{k}") }).collect();
+                if f.len() == 1 && f[0].1 == 1 { add("Prime", "Only 1 and itself divide it".into()) } else { add("Made of", text.join(" * ")) }
+            }
+            if !r.is_negative() {
+                add("Hexadecimal", format!("0x{m:X}"));
+                add("Binary", format!("0b{m:b}"));
+                let root = r.top().sqrt();
+                if m > 1 && root.mul(&root) == *r.top() {
+                    add("A square", format!("{0} * {0}", root.text()));
+                }
+            }
+        }
+    } else {
+        match r.long_division(1200) {
+            Some((s, None)) => add("As a decimal", s),
+            Some((s, Some(at))) => {
+                add("As a decimal", format!("{}({})...", &s[..at], &s[at..]));
+                add("The part in brackets repeats", format!("{} digits long", s.len() - at));
+            }
+            None => add("As a decimal", format!("{}...", format_exact(r.to_f64()))),
+        }
+        let whole = r.trunc();
+        if !whole.is_zero() {
+            if let Some(rest) = r.sub(&whole) {
+                add("In whole and part", format!("{} and {}", whole.text(), rest.abs().text()));
+            }
+        }
+    }
+}
+
+/// A small fraction that is remarkably close, by continued fractions.
+fn near_fraction(x: f64) -> Option<(i64, i64)> {
+    let (mut a, mut b) = ((1i64, 0i64), (x.floor() as i64, 1i64));
+    if x.abs() > 1e6 {
+        return None;
+    }
+    let mut left = x - x.floor();
+    for _ in 0..12 {
+        if (b.0 as f64 / b.1 as f64 - x).abs() < 1e-6 / b.1 as f64 && b.1 > 1 {
+            return Some(b);
+        }
+        if left < 1e-9 {
+            break;
+        }
+        let inverse = 1.0 / left;
+        let k = inverse.floor();
+        left = inverse - k;
+        (a, b) = (b, (k as i64 * b.0 + a.0, k as i64 * b.1 + a.1));
+        if b.1 > 100_000 {
+            break;
+        }
+    }
+    None
 }
 
 /// A number as part of a sum: a negative one needs brackets.
@@ -612,6 +1039,6 @@ fn operand(v: f64) -> String {
 fn is_expression_char(c: char) -> bool {
     c.is_ascii_digit()
         || c.is_ascii_lowercase()
-        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π')
+        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π' | '=' | ',' | ' ')
         || Op::from_char(c).is_some()
 }

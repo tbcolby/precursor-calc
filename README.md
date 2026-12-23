@@ -1,14 +1,24 @@
-# Precursor Scientific Calculator
+# Precursor Calculator
 
-A scientific calculator for [Precursor](https://precursor.dev) on the Xous OS, with an algebraic (infix) mode and an HP-style four-level RPN mode. All arithmetic is 64-bit floating point.
+A graphing calculator for [Precursor](https://precursor.dev) on the Xous OS. It keeps fractions and whole numbers exact, draws curves, solves for x, shows its working for derivatives, knows its units, and still has an HP-style four-level RPN mode.
 
 Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass (`cd core && cargo test`). Used on real Xous in an emulator, with tapes written by version 0.2 and with damaged ones. **Not tested on a real device.** Screenshots in `screenshots/` are from version 0.1 and show the old layout.
 
 ## Features
 
+- **Exact answers**: `1/3+1/4` is `7/12`, `0.1+0.2` is `0.3`, and `100!` keeps all 158 digits (up to about 4,900). Roots, logs and most angles are rounded 64-bit numbers. `D` shows everything about an answer: every digit, the part of a decimal that repeats, its primes, hex and binary, and a thousand digits of pi.
+- **Graphs** (F2): up to three curves in x. R goes to the next place a curve crosses nothing, M to the next peak or low point, X to where two curves meet, A shades and adds up an area, S gives the slope, T shows a table.
+- **Solving**: `x^2=2x+1` gives `1 - sqrt(2), 1 + sqrt(2)`. Polynomials with fraction answers and all quadratics are exact, complex answers included. Anything else is searched for between -1000000 and 1000000, and the screen says that there may be others.
+- **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
+- **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
+- **Names**: `r=4`, `f(x)=x^2-2`. They are kept. F3 `n` lists them and F3 `f` forgets them.
+- **Percentages**: `80+15%` is 92, `15% of 80` is 12. With a number after it, `%` is the remainder: `17%5`.
+- **Whole numbers**: `gcd lcm ncr npr mod factor prime`, `and or xor`, `0xff`, `0b1010`, `255 in hex`, and a screen of bits to flip (`P`).
+- Also `sum(k^2,k,1,9)`, `prod`, `min`, `max`, `root(27,3)`, `logb(8,2)`.
+
 - **Algebraic mode**: type an expression, Enter evaluates. Usual precedence; `^` is right-associative; unary minus binds looser than `^` (`-2^2 = -4`) and tighter than `*`. A function applies to the operand right after it (`sin 30+1 = sin(30)+1`, `-sqrt(4)+1 = -1`, `sin(30)^2 = 0.25`), and `sin30` is `sin 30`. Brackets left open at the end are closed for you. Postfix `!`. Implicit multiplication (`2pi`, `2(3)`, `2sqrt(9)`). An expression that starts with `+ * / ^ % !` continues the previous answer (`*2` means `ans*2`); a leading `-` is negation. Scientific literals (`1.5e-3`).
 - **RPN mode**: X, Y, Z, T registers and LASTx with real HP stack lift: ENTER copies X to Y and disables lift, CLx disables lift, operations (and CHS on a finished number) enable it. `1 ENTER 2 ENTER 3 + +` is 6. EEX and CHS during entry. A failed operation leaves the stack as it was.
-- **Functions** (F-key menus): sqrt, x², x³, 1/x, ln, log, log2, eˣ, 10ˣ, n! (gamma for non-integers), abs, floor, ceil, round, cbrt, sin/cos/tan and inverses, sinh/cosh/tanh, asinh, π, e.
+- **Functions** (F1): sqrt, x², x³, 1/x, ln, log, log2, eˣ, 10ˣ, n! (gamma for non-integers), abs, floor, ceil, round, cbrt, sin/cos/tan and inverses, sinh/cosh/tanh, asinh, π, e.
 - **Errors, never crashes**: division by zero, overflow (any non-finite result), domain errors and syntax errors are shown on screen. Exact trig at the usual angles (`sin(180) = 0`, `sin(30) = 0.5`, `tan(45) = 1`); `tan` at a pole is an error.
 - **Display**: up to 12 significant digits (no `12345678.9000000004`; `0.1+0.2-0.3` is 0), scientific notation from 1e12 and below 1e-4. HEX/OCT/BIN show the integer part: a `~` prefix marks a truncated fraction, values beyond 64-bit show "out of range".
 - **Memory** M0–M9, **angle modes** DEG/RAD/GRAD, **display bases** DEC/HEX/OCT/BIN.
@@ -24,16 +34,19 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 |---|---|---|
 | Both modes | `0-9` `.` | Number entry |
 | | `+ - * / ^ %` | Operators (`%` is remainder with the sign of the dividend, not percent) |
-| | Enter, `=` | Evaluate; with nothing typed, bring back the last sum (ALG) / ENTER (RPN) |
+| | Enter (RPN also `=`) | Evaluate; with nothing typed, bring back the last sum (ALG) / ENTER (RPN) |
 | | Backspace | Delete a character (RPN outside entry: CLx) |
-| | Space | Clear the input line (ALG) / CLx (RPN) |
-| | `C` | Clear all (ALG: input and ans; RPN: stack and LASTx) |
+| | Space | A space, as in `5 ft` (ALG) / CLx (RPN) |
+| | `C` | ALG: clear the line, and again to clear the answer. RPN: stack and LASTx |
+| | `D` / `P` | All about the answer / its bits |
 | | `M` / `A` / `B` | Toggle ALG/RPN / cycle angle mode / cycle display base |
 | | `S` then `0-9` | Store ans (ALG) or X (RPN) in a register |
 | | `K` then `0-9` | Recall a register (the prompt lists their values) |
-| | F1 / F2 / F3 | Math / Trig / More menu |
+| | F1 | Functions, three pages: F1 again or → turns the page |
+| | F2 | Graph |
+| | F3 | More |
 | | F4 | Leave the app (it stays running; state is saved if it changed) |
-| Algebraic | `a-z` `( ) !` | Type function names, `ans`, `pi`, `e` |
+| Algebraic | `a-z` `( ) ! = ,` | Type function names, `ans`, `pi`, `e` |
 | | ↑ ↓ | Bring back a sum from the tape |
 | | ← → | Move in the sum |
 | RPN | `n` | CHS (change sign; the exponent's sign during EEX) |
@@ -43,10 +56,14 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `l` | LASTx |
 | | `!` | Factorial |
 | Menus and prompts | listed key | Choose the item |
-| | same F-key, F4, Backspace | Close |
-| | another F1–F3 | Switch menu |
-
-Menus: **F1 Math** `1` sqrt `2` x² `3` 1/x `4` ln `5` log `6` eˣ `7` 10ˣ `8` n! `9` π `0` e. **F2 Trig** `1-3` sin cos tan `4-6` asin acos atan `7-9` sinh cosh tanh `0` asinh. **F3 More** `1` abs `2` floor `3` ceil `4` round `5` cbrt `6` x³ `7` log2 `8` +/- `9` STO `0` RCL `m` ALG/RPN `a` angle `b` base `c` clear memory `w` overwrite an unreadable save.
+| | F4, Backspace | Close |
+| Graph | ← → , . | Move the cross by four columns, or by one |
+| | ↑ ↓ | Another curve |
+| | `+` `-` `f` | Closer, further, fit |
+| | `r m x a s t d` | Root, peak, meeting, area, slope, table, drop this curve |
+| Bits | Space, arrows | Flip, move |
+| | `w n - l r o b c` | Width, not, minus, shifts, rotate, swap bytes, clear |
+| | Enter | Use as the answer |
 
 In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1/(`, or `^-1` after a number), and +/- wraps the whole input in `-( )`.
 
@@ -54,18 +71,19 @@ In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1
 
 | PDDB dictionary | Key | Contents |
 |---|---|---|
-| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, the last 60 sums |
+| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, the last 60 sums, the exact answer, names, functions, curves |
 
 - Written through `precursor-appkit`'s `Store`, which writes a spare copy first so that a power cut can't lose the tape, and a shorter record never leaves a stale tail. Version 0.1 wrote over the old value in place, which corrupted the record whenever it got shorter.
 - Saved when something changed: 2.5 to 5 seconds after the last key, on leaving the app, and on losing focus.
 - Reloaded when a PDDB basis is locked or unlocked.
-- Version 0.1 records still load. A damaged record is copied to `state.damaged` and the tape starts clean. A record that a newer version wrote is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
+- Versions 0.1 to 0.3 still load. Version 0.3 won't write over a record from 0.4. A damaged record is copied to `state.damaged` and the tape starts clean. A record that a newer version wrote is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
 - Non-finite values can't be stored (all results are checked), so the record always round-trips.
 
 ## Limitations
 
-- HEX/OCT/BIN are display-only; entry is always decimal.
-- No complex numbers, units, equation solver, graphing or programmability.
+- RPN works in rounded numbers.
+- No matrices, statistics or programs yet. Integrals are numbers, not formulas.
+- One unknown at a time. Units can't be used in graphs or equations with an unknown.
 - RPN constants and stack moves are not printed on the tape.
 
 ## Building
@@ -82,7 +100,14 @@ Host tests alone: `cd core && cargo test`.
 
 ```
 core/src/functions.rs   functions, operators, errors (never NaN/inf)
-core/src/parser.rs      recursive-descent infix parser
+core/src/big.rs         whole numbers of any length, fractions, pi
+core/src/expr.rs        what was typed, as a tree
+core/src/eval.rs        exact evaluation, names, units
+core/src/calculus.rs    solving, derivatives, areas
+core/src/graph.rs       curves and the places worth stopping at
+core/src/bits.rs        the bit view
+core/src/units.rs       units, all with exact factors
+core/src/parser.rs      grammar notes and one-number evaluation
 core/src/rpn.rs         four-level stack with HP stack lift
 core/src/format.rs      display formatting
 core/src/menu.rs        F1-F3 menus

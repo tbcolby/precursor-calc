@@ -18,221 +18,18 @@
 //! `sin(30)^2` is the square of a sine and `ln(2)!` a factorial of a log.
 //! Implicit multiplication covers `2pi`, `2(3)`, `(1+1)(2)` and `2sqrt(9)`.
 
-use alloc::vec::Vec;
+use crate::eval::{Answer, Names, Value};
+use crate::functions::{finite, AngleMode, CalcError};
 
-use crate::functions::{finite, AngleMode, CalcError, Func, Op};
-
-#[derive(Clone, Debug, PartialEq)]
-enum Tok {
-    Num(f64),
-    Op(Op),
-    Bang,
-    Open,
-    Close,
-    Ans,
-    Func(Func),
-}
-
-fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
-    let mut out = Vec::new();
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            ' ' | '\t' => i += 1,
-            '0'..='9' | '.' => {
-                let start = i;
-                let mut seen_dot = false;
-                while i < chars.len() && (chars[i].is_ascii_digit() || (chars[i] == '.' && !seen_dot)) {
-                    seen_dot |= chars[i] == '.';
-                    i += 1;
-                }
-                // Exponent: only when 'e' is followed by a digit or a signed digit,
-                // so `2e` stays "2 times e".
-                if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
-                    let mut j = i + 1;
-                    if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
-                        j += 1;
-                    }
-                    if j < chars.len() && chars[j].is_ascii_digit() {
-                        i = j;
-                        while i < chars.len() && chars[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                    }
-                }
-                let s: alloc::string::String = chars[start..i].iter().collect();
-                if matches!(out.last(), Some(Tok::Num(_))) {
-                    return Err(CalcError::Parse); // "1..2", "1.2.3"
-                }
-                out.push(Tok::Num(s.parse::<f64>().map_err(|_| CalcError::Parse)?));
-            }
-            '!' => {
-                out.push(Tok::Bang);
-                i += 1;
-            }
-            '(' | '[' => {
-                out.push(Tok::Open);
-                i += 1;
-            }
-            ')' | ']' => {
-                out.push(Tok::Close);
-                i += 1;
-            }
-            'π' => {
-                out.push(Tok::Func(Func::Pi));
-                i += 1;
-            }
-            c if c.is_ascii_alphabetic() => {
-                let start = i;
-                while i < chars.len() && chars[i].is_ascii_alphanumeric() {
-                    i += 1;
-                }
-                let name: alloc::string::String = chars[start..i].iter().collect::<alloc::string::String>().to_lowercase();
-                match name.as_str() {
-                    "ans" => out.push(Tok::Ans),
-                    n => match Func::from_name(n) {
-                        Some(f) => out.push(Tok::Func(f)),
-                        None => {
-                            // "sin30" is sin 30. Not for names that also exist
-                            // with digits (log28: log2 of 8, or log of 28?).
-                            let letters = n.chars().take_while(|c| c.is_ascii_alphabetic()).count();
-                            let f = Func::from_name(&n[..letters]).filter(|_| letters < n.len());
-                            let f = f.filter(|f| !matches!(f, Func::Log | Func::Exp | Func::E));
-                            out.push(Tok::Func(f.ok_or(CalcError::Parse)?));
-                            i = start + letters;
-                        }
-                    },
-                }
-            }
-            c => match Op::from_char(c) {
-                Some(op) => {
-                    out.push(Tok::Op(op));
-                    i += 1;
-                }
-                None => return Err(CalcError::Parse),
-            },
-        }
-    }
-    Ok(out)
-}
-
-struct Parser<'a> {
-    toks: &'a [Tok],
-    pos: usize,
-    ans: f64,
-    angle: AngleMode,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<&Tok> { self.toks.get(self.pos) }
-
-    fn next(&mut self) -> Option<Tok> {
-        let t = self.toks.get(self.pos).cloned();
-        self.pos += 1;
-        t
-    }
-
-    fn expr(&mut self) -> Result<f64, CalcError> {
-        let mut v = self.term()?;
-        while let Some(Tok::Op(op @ (Op::Add | Op::Sub))) = self.peek().cloned() {
-            self.pos += 1;
-            let rhs = self.term()?;
-            v = op.evaluate(v, rhs)?;
-        }
-        Ok(v)
-    }
-
-    fn starts_operand(t: Option<&Tok>) -> bool { matches!(t, Some(Tok::Num(_) | Tok::Ans | Tok::Func(_) | Tok::Open)) }
-
-    fn term(&mut self) -> Result<f64, CalcError> {
-        let mut v = self.unary()?;
-        loop {
-            match self.peek().cloned() {
-                Some(Tok::Op(op @ (Op::Mul | Op::Div | Op::Mod))) => {
-                    self.pos += 1;
-                    if op == Op::Mod && !Self::starts_operand(self.peek()) && !matches!(self.peek(), Some(Tok::Op(Op::Sub | Op::Add))) {
-                        return Err(CalcError::Domain("% is remainder, as in 17%5"));
-                    }
-                    let rhs = self.unary()?;
-                    v = op.evaluate(v, rhs)?;
-                }
-                t if Self::starts_operand(t.as_ref()) => {
-                    let rhs = self.unary()?;
-                    v = Op::Mul.evaluate(v, rhs)?;
-                }
-                _ => return Ok(v),
-            }
-        }
-    }
-
-    fn unary(&mut self) -> Result<f64, CalcError> {
-        match self.peek() {
-            Some(Tok::Op(Op::Sub)) => {
-                self.pos += 1;
-                Ok(-self.unary()?)
-            }
-            Some(Tok::Op(Op::Add)) => {
-                self.pos += 1;
-                self.unary()
-            }
-            _ => self.power(),
-        }
-    }
-
-    fn power(&mut self) -> Result<f64, CalcError> {
-        let base = self.postfix()?;
-        if let Some(Tok::Op(Op::Pow)) = self.peek() {
-            self.pos += 1;
-            let exp = self.unary()?;
-            return Op::Pow.evaluate(base, exp);
-        }
-        Ok(base)
-    }
-
-    fn postfix(&mut self) -> Result<f64, CalcError> {
-        let mut v = self.primary()?;
-        while let Some(Tok::Bang) = self.peek() {
-            self.pos += 1;
-            v = Func::Factorial.evaluate(v, self.angle)?;
-        }
-        Ok(v)
-    }
-
-    fn primary(&mut self) -> Result<f64, CalcError> {
-        match self.next() {
-            Some(Tok::Num(n)) => Ok(n),
-            Some(Tok::Ans) => Ok(self.ans),
-            Some(Tok::Open) => {
-                let v = self.expr()?;
-                match self.next() {
-                    Some(Tok::Close) => Ok(v),
-                    _ => Err(CalcError::Syntax),
-                }
-            }
-            Some(Tok::Func(f)) if f.is_constant() => f.evaluate(0.0, self.angle),
-            Some(Tok::Func(f)) => {
-                let arg = if self.peek() == Some(&Tok::Open) { self.primary()? } else { self.unary()? };
-                f.evaluate(arg, self.angle)
-            }
-            _ => Err(CalcError::Syntax),
-        }
-    }
-}
-
-/// Parse and evaluate `input`. `ans` is the value of the `ans` keyword.
+/// Work out `input` as one rounded number. `ans` is the value of the `ans` keyword.
 pub fn calculate(input: &str, ans: f64, angle: AngleMode) -> Result<f64, CalcError> {
-    let toks = tokenize(input)?;
-    if toks.is_empty() {
-        return Err(CalcError::Syntax);
+    let ans = Value::from(ans);
+    match (Names { ans, angle, ..Names::default() }).answer(input) {
+        Ok(Answer::Value(v) | Answer::InBase(v, _)) => finite(v.num.to_f64()),
+        Ok(_) => Err(CalcError::Syntax),
+        Err(CalcError::Unknown(_)) => Err(CalcError::Parse),
+        Err(e) => Err(e),
     }
-    let mut p = Parser { toks: &toks, pos: 0, ans, angle };
-    let v = p.expr()?;
-    if p.pos != toks.len() {
-        return Err(CalcError::Syntax);
-    }
-    finite(v)
 }
 
 /// True if an expression starts with a binary operator that should apply to
@@ -312,7 +109,11 @@ mod tests {
     #[test]
     fn percent_explains_itself() {
         assert_eq!(calc("17%5"), Ok(2.0));
-        assert!(matches!(calc("200*15%"), Err(CalcError::Domain(m)) if m.contains("remainder")));
+        // With nothing after it, it is a percentage.
+        assert_eq!(calc("200*15%"), Ok(30.0));
+        assert_eq!(calc("15% of 200"), Ok(30.0));
+        assert_eq!(calc("80+15%"), Ok(92.0));
+        assert_eq!(calc("80-25%"), Ok(60.0));
     }
 
     #[test]
