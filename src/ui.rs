@@ -1,7 +1,6 @@
 //! Drawing. Layout comes from the canvas size; nothing is hard-coded to the
 //! panel resolution. One full redraw per key press (no timed redraws).
 
-use core::fmt::Write;
 
 use calc_core::calculator::Overlay;
 use calc_core::{Calculator, Mode};
@@ -14,17 +13,7 @@ const FOOTER: &str = "F1 math  F2 trig  F3 more  F4 back";
 /// Right-aligned single line ending at the right margin, top at `y`.
 fn text_right(screen: &Screen, y: isize, style: GlyphStyle, text: &str) {
     let w = screen.size().x;
-    let mut tv = TextView::new(
-        screen.gid(),
-        TextBounds::GrowableFromTr(Point::new(w - MARGIN, y), (w - 2 * MARGIN) as u16),
-    );
-    tv.style = style;
-    tv.clear_area = true;
-    tv.draw_border = false;
-    tv.ellipsis = true;
-    tv.margin = Point::new(0, 0);
-    write!(tv.text, "{text}").ok();
-    screen.gam().post_textview(&mut tv).ok();
+    screen.text_right(Point::new(w - MARGIN, y), (w - 2 * MARGIN) as u16, style, text);
 }
 
 /// The main result: as large as fits. Long binary takes two small lines
