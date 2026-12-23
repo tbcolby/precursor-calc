@@ -22,7 +22,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 |---|---|---|
 | Both modes | `0-9` `.` | Number entry |
 | | `+ - * / ^ %` | Operators (`%` is remainder with the sign of the dividend, not percent) |
-| | Enter, `=` | Evaluate (ALG) / ENTER (RPN) |
+| | Enter, `=` | Evaluate; with nothing typed, bring back the last sum (ALG) / ENTER (RPN) |
 | | Backspace | Delete a character (RPN outside entry: CLx) |
 | | Space | Clear the input line (ALG) / CLx (RPN) |
 | | `C` | Clear all (ALG: input and ans; RPN: stack and LASTx) |

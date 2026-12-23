@@ -426,7 +426,9 @@ impl Calculator {
 
     fn alg_evaluate(&mut self) {
         if self.input.trim().is_empty() {
-            return;
+            // Nothing typed: the last sum comes back, to change or run again.
+            self.browse = None;
+            return self.browse_history(-1);
         }
         let mut expr = if parser::continues_ans(&self.input) {
             format!("ans{}", self.input.trim_start())

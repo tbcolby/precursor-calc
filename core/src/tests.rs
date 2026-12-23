@@ -353,3 +353,14 @@ fn a_long_sum_never_hides_its_result() {
     press(&mut c, "2^52\rBBB");
     assert_eq!(c.history_lines(1, 46), ["2^52 = 4.50359962737e15"], "53 binary digits don't fit");
 }
+
+#[test]
+fn enter_on_nothing_brings_the_last_sum_back() {
+    let mut c = Calculator::new();
+    c.on_key(Key::Enter);
+    assert_eq!(c.history_lines(3, 46).len(), 0);
+    for k in "1+1\r+3\r\r\r".chars() {
+        c.on_key(Key::from_char(k).unwrap());
+    }
+    assert_eq!(c.ans(), 8.0, "ans+3, twice");
+}
