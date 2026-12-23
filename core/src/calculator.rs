@@ -15,6 +15,7 @@ use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::graph::{can_plot, Graph, Slider};
 use crate::grid::Sheet;
+use crate::expr::Node;
 use crate::solid::Solid;
 use crate::stats::Data;
 use crate::menu::{MenuAction, MenuId};
@@ -322,7 +323,7 @@ impl Calculator {
         }
         let text = self.prepared();
         // These can take a while: not on every key.
-        if ["solve", "int(", "sum(", "prod(", "prime", "factor", "diff"].iter().any(|w| text.contains(w)) {
+        if ["solve", "int(", "sum(", "prod(", "prime", "factor", "diff", "expand", "apart", "simplify", "taylor", "limit"].iter().any(|w| text.contains(w)) {
             return None;
         }
         match self.names.answer(&text).ok()? {
@@ -503,7 +504,8 @@ impl Calculator {
                     MenuId::Chance => MenuId::Stats,
                     MenuId::Stats => MenuId::Complex,
                     MenuId::Complex => MenuId::Grids,
-                    MenuId::Grids => MenuId::Algebra,
+                    MenuId::Grids => MenuId::Calculus,
+                    MenuId::Calculus => MenuId::Algebra,
                     MenuId::Algebra => MenuId::Trig,
                     MenuId::Trig => MenuId::Math,
                     m => m,
@@ -827,6 +829,19 @@ impl Calculator {
             };
             if !points.is_empty() {
                 self.view = View::Plane(Plane { points, at: 0 });
+                return;
+            }
+        }
+        // A formula that was worked out, over what it came from.
+        if let (true, Some(Answer::Formula { node, .. })) = (text.trim().is_empty(), &self.last) {
+            let mut lines = alloc::vec![node.text()];
+            if let Some(Ok(crate::expr::Line::Sum(Node::Call(_, args)))) = self.history.last().map(|h| self.names.parse(&h.expr)) {
+                lines.insert(0, args[0].text());
+            }
+            // Slopes and areas are in radians, so the picture is too.
+            let radians = crate::eval::Names { angle: AngleMode::Radians, ..self.names.clone() };
+            if let Ok(g) = Graph::new(&radians, &lines, &self.sliders) {
+                self.view = View::Graph(alloc::boxed::Box::new(g));
                 return;
             }
         }

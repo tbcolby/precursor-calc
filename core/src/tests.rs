@@ -62,7 +62,7 @@ fn function_keys_are_real_codes() {
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Trig), "the same key turns the page");
     c.on_key(Key::Right);
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Algebra));
-    for _ in 0..4 {
+    for _ in 0..5 {
         c.on_key(Key::F(1));
     }
     c.on_key(Key::F(1));
@@ -668,4 +668,16 @@ fn data_is_drawn_and_fitted() {
     assert_eq!(c.answer().0, "19.95");
     let c = alg("mean([1,2,4])");
     assert_eq!(c.answer(), ("2.33333333333".into(), "= 7/3".into()));
+}
+
+#[test]
+fn a_formula_is_drawn_over_its_question() {
+    let mut c = Calculator::new();
+    for k in "taylor(sin(x),7)".chars() {
+        c.on_key(Key::Char(k));
+    }
+    c.on_key(Key::Enter);
+    c.on_key(Key::F(2));
+    let View::Graph(g) = c.view() else { panic!() };
+    assert_eq!(g.lines(), ["sin(x)", "x-x^3/6+x^5/120-x^7/5040"]);
 }

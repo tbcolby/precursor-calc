@@ -10,6 +10,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Graphs** (F2): up to three curves in x. R goes to the next place a curve crosses nothing, M to the next peak or low point, X to where two curves meet, A shades and adds up an area, S gives the slope, T shows a table.
 - **Solving**: `x^2=2x+1` gives `1 - sqrt(2), 1 + sqrt(2)`. Polynomials with fraction answers and all quadratics are exact, complex answers included. Anything else is searched for between -1000000 and 1000000, and the screen says that there may be others.
 - **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
+- **Integrals as formulas**: `int(x sin(x)^2)`, `int(sqrt(4-x^2))`, `int(1/(x^3+1))`: by the table, by substitution, by parts, by simple fractions. Nothing is shown until its slope has been compared with what you asked for. If there's no formula it can find, it says so, and `int(f,a,b)` still gives the number. F2 draws the answer over the question.
+- **Algebra**: `factor(x^4-16)`, `expand((a+b)^3)`, `apart(1/(x^2-1))`, `simplify(sin(x)^2+cos(x)^2)`. Factoring uses fractions only, up to the 16th power.
+- **Series and limits**: `taylor(cos(x),6)`, `taylor(ln(x),1,4)` near 1, `limit(sin(x)/x,0)`, `limit((1+1/x)^x,inf)`. When the two sides differ it gives both. When it can only see the numbers settling, it says "about".
 - **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
 - **Grids** (F3 `g` fills one in): `[1,2;3,4]`, exact. `det inv tr rref rank trace dot cross norm eig id`, powers, `a[2,1]` for one number. `D` shows each row operation.
 - **3D**: `sin(x)*cos(y)`, `z=x^2-y^2`, a curve such as `[cos(t),sin(t),t/9]`, or a surface in u and v such as a ring. Turn it with the arrows, see it lit, as a net or in layers, find the highest and lowest place, and the volume under it.
@@ -51,7 +54,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `M` / `A` / `B` | Toggle ALG/RPN / cycle angle mode / cycle display base |
 | | `S` then `0-9` | Store ans (ALG) or X (RPN) in a register |
 | | `K` then `0-9` | Recall a register (the prompt lists their values) |
-| | F1 | Functions, seven pages: F1 again or → turns the page |
+| | F1 | Functions, eight pages: F1 again or → turns the page |
 | | F2 | Graph |
 | | F3 | More |
 | | F4 | Leave the app (it stays running; state is saved if it changed) |
@@ -101,7 +104,8 @@ In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1
 ## Limitations
 
 - RPN works in rounded numbers.
-- No programs yet. Integrals are numbers, not formulas.
+- No programs yet.
+- Many formulas have an integral it can't find, and some, such as `e^(-x^2)`, have none.
 - One unknown at a time. Units can't be used in graphs or equations with an unknown.
 - RPN constants and stack moves are not printed on the tape.
 
@@ -124,6 +128,7 @@ core/src/expr.rs        what was typed, as a tree
 core/src/eval.rs        exact evaluation, names, units
 core/src/calculus.rs    solving, derivatives, areas
 core/src/complex.rs     numbers with an i, and all roots of a polynomial
+core/src/algebra.rs     factoring, integrals, series and limits
 core/src/solid.rs       surfaces and curves in space
 core/src/stats.rs       lists, chance, tests and fits
 core/src/grid.rs        matrices and the grid editor

@@ -637,7 +637,7 @@ impl Finder<'_> {
                 let k = simplify(&div(product(&rest), du.clone()));
                 let k = if k.has(self.x) { self.steady(&k) } else { Some(k) };
                 let Some(k) = k else { continue };
-                if u != Node::Name(self.x.into()) && !(rest.is_empty() && !du.has(self.x)) {
+                if u != Node::Name(self.x.into()) && (du.has(self.x) || !rest.is_empty()) {
                     self.say("Put one part as u", format!("u = {}, and its slope {} is there too", u.text(), du.text()));
                 }
                 let out = simplify(&mul(k, f));

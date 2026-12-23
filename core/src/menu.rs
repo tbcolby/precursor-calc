@@ -7,6 +7,7 @@ pub enum MenuId {
     Math,
     Trig,
     Algebra,
+    Calculus,
     Grids,
     Complex,
     Stats,
@@ -29,7 +30,8 @@ impl MenuId {
         match self {
             MenuId::Math => Some(MenuId::Trig),
             MenuId::Trig => Some(MenuId::Algebra),
-            MenuId::Algebra => Some(MenuId::Grids),
+            MenuId::Algebra => Some(MenuId::Calculus),
+            MenuId::Calculus => Some(MenuId::Grids),
             MenuId::Grids => Some(MenuId::Complex),
             MenuId::Complex => Some(MenuId::Stats),
             MenuId::Stats => Some(MenuId::Chance),
@@ -39,13 +41,14 @@ impl MenuId {
 
     pub fn title(self) -> &'static str {
         match self {
-            MenuId::Math => "Functions 1 of 7",
-            MenuId::Trig => "Functions 2 of 7: angles",
-            MenuId::Algebra => "Functions 3 of 7: algebra",
-            MenuId::Grids => "Functions 4 of 7: grids",
-            MenuId::Complex => "Functions 5 of 7: with an i",
-            MenuId::Stats => "Functions 6 of 7: lists",
-            MenuId::Chance => "Functions 7 of 7: chance",
+            MenuId::Math => "Functions 1 of 8",
+            MenuId::Trig => "Functions 2 of 8: angles",
+            MenuId::Algebra => "Functions 3 of 8: algebra",
+            MenuId::Calculus => "Functions 4 of 8: calculus",
+            MenuId::Grids => "Functions 5 of 8: grids",
+            MenuId::Complex => "Functions 6 of 8: with an i",
+            MenuId::Stats => "Functions 7 of 8: lists",
+            MenuId::Chance => "Functions 8 of 8: chance",
             MenuId::More => "More",
         }
     }
@@ -55,6 +58,7 @@ impl MenuId {
             MenuId::Math => MATH,
             MenuId::Trig => TRIG,
             MenuId::Algebra => ALGEBRA,
+            MenuId::Calculus => CALCULUS,
             MenuId::Grids => GRIDS,
             MenuId::Complex => COMPLEX,
             MenuId::Stats => STATS,
@@ -142,15 +146,25 @@ static TRIG: &[MenuItem] = &[
 
 static ALGEBRA: &[MenuItem] = &[
     item('1', "solve(  as in x^2=2", MenuAction::Type("solve(")),
-    item('2', "diff(  slope, or its formula", MenuAction::Type("diff(")),
-    item('3', "int(  area: int(x^2,0,1)", MenuAction::Type("int(")),
-    item('4', "sum(  as in sum(k^2,k,1,9)", MenuAction::Type("sum(")),
-    item('5', "ncr(  ways to choose", MenuAction::Type("ncr(")),
-    item('6', "gcd(  biggest shared part", MenuAction::Type("gcd(")),
-    item('7', "root(  as in root(27,3)", MenuAction::Type("root(")),
-    item('8', "factor(  into primes", MenuAction::Type("factor(")),
+    item('2', "factor(  numbers or x^2-4", MenuAction::Type("factor(")),
+    item('3', "expand(  multiply out", MenuAction::Type("expand(")),
+    item('4', "apart(  simple fractions", MenuAction::Type("apart(")),
+    item('5', "simplify(  shorter", MenuAction::Type("simplify(")),
+    item('6', "root(  as in root(27,3)", MenuAction::Type("root(")),
+    item('7', "gcd(  biggest shared part", MenuAction::Type("gcd(")),
+    item('8', "ncr(  ways to choose", MenuAction::Type("ncr(")),
     item('9', "prime(  is it?", MenuAction::Type("prime(")),
     item('0', "mod(  as clocks count", MenuAction::Type("mod(")),
+];
+
+static CALCULUS: &[MenuItem] = &[
+    item('1', "diff(  slope, or its formula", MenuAction::Type("diff(")),
+    item('2', "int(  as a formula", MenuAction::Type("int(")),
+    item('3', "int(  area: int(x^2,0,1)", MenuAction::Type("int(")),
+    item('4', "limit(  as in sin(x)/x,0", MenuAction::Type("limit(")),
+    item('5', "taylor(  as in cos(x),6", MenuAction::Type("taylor(")),
+    item('6', "sum(  as in sum(k^2,k,1,9)", MenuAction::Type("sum(")),
+    item('7', "prod(  the same, multiplied", MenuAction::Type("prod(")),
 ];
 
 static GRIDS: &[MenuItem] = &[
@@ -231,7 +245,7 @@ mod tests {
 
     #[test]
     fn keys_are_unique_per_menu() {
-        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::Complex, MenuId::Stats, MenuId::Chance, MenuId::More] {
+        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Calculus, MenuId::Grids, MenuId::Complex, MenuId::Stats, MenuId::Chance, MenuId::More] {
             let items = m.items();
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());
