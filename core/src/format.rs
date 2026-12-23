@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(dec(0.0), "0");
         assert_eq!(dec(-0.0), "0");
         assert_eq!(dec(42.0), "42");
-        assert_eq!(dec(3.14159), "3.14159");
+        assert_eq!(dec(3.14259), "3.14259");
         assert_eq!(dec(-123.456), "-123.456");
         assert_eq!(dec(0.1 + 0.2), "0.3");
         assert_eq!(dec(1.0 / 3.0), "0.333333333333");
@@ -172,7 +172,7 @@ mod tests {
         for v in [1e300, -2.5e-9, 12_345_678.9, 1.0 / 7.0, 6.02214076e23, 1e12] {
             let s = dec(v);
             let back = calculate(&s, 0.0, AngleMode::Degrees).unwrap();
-            assert!(((back - v) / v).abs() < 1e-11, "{} -> {} -> {}", v, s, back);
+            assert!(((back - v) / v).abs() < 1e-11, "{v} -> {s} -> {back}");
         }
     }
 

@@ -19,9 +19,9 @@ pub const STATE_VERSION: u32 = 1;
 /// Longest algebraic input, in characters.
 pub const MAX_INPUT: usize = 120;
 /// History entries kept in memory.
-pub const HISTORY_MAX: usize = 50;
+pub const HISTORY_MAX: usize = 60;
 /// History entries persisted.
-pub const HISTORY_SAVED: usize = 20;
+pub const HISTORY_SAVED: usize = HISTORY_MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -84,6 +84,8 @@ pub struct Calculator {
     angle: AngleMode,
     base: NumberBase,
     input: String,
+    /// Where typing goes, as a byte index into `input`.
+    at: usize,
     ans: f64,
     rpn: RpnStack,
     memory: [f64; 10],
@@ -106,6 +108,7 @@ impl Calculator {
             angle: AngleMode::Degrees,
             base: NumberBase::Decimal,
             input: String::new(),
+            at: 0,
             ans: 0.0,
             rpn: RpnStack::new(),
             memory: [0.0; 10],
@@ -127,7 +130,25 @@ impl Calculator {
 
     pub fn input(&self) -> &str { &self.input }
 
+    /// The input split where the cursor is.
+    pub fn input_at_cursor(&self) -> (&str, &str) { self.input.split_at(self.at) }
+
     pub fn ans(&self) -> f64 { self.ans }
+
+    /// What the input comes to so far, if it is a sum that makes sense already.
+    pub fn so_far(&self) -> Option<f64> {
+        let plain = self.input.trim().parse::<f64>().is_ok();
+        if plain || self.input.trim().is_empty() {
+            return None;
+        }
+        parser::calculate(&self.prepared(), self.ans, self.angle).ok()
+    }
+
+    /// Every sum on the tape, oldest first.
+    pub fn tape(&self) -> &[HistoryEntry] { &self.history }
+
+    /// The one that was brought back with the arrows.
+    pub fn marked(&self) -> Option<usize> { self.browse }
 
     pub fn rpn(&self) -> &RpnStack { &self.rpn }
 
@@ -290,13 +311,18 @@ impl Calculator {
         match key {
             Key::Enter | Key::Char('=') => self.alg_evaluate(),
             Key::Backspace => {
-                self.input.pop();
+                if let Some(c) = self.input[..self.at].chars().next_back() {
+                    self.at -= c.len_utf8();
+                    self.input.remove(self.at);
+                }
                 self.browse = None;
             }
             Key::Char(' ') => {
-                self.input.clear();
+                self.set_input(String::new());
                 self.browse = None;
             }
+            Key::Left => self.at -= self.input[..self.at].chars().next_back().map_or(0, char::len_utf8),
+            Key::Right => self.at += self.input[self.at..].chars().next().map_or(0, char::len_utf8),
             Key::Up => self.browse_history(-1),
             Key::Down => self.browse_history(1),
             Key::Char(c) if is_expression_char(c) => self.alg_insert(&String::from(c)),
@@ -350,14 +376,50 @@ impl Calculator {
                 self.rpn.recall_last_x();
                 Ok(())
             }
-            Key::Char('!') => self.rpn.apply_unary(Func::Factorial, self.angle),
+            Key::Char('!') => self.rpn_unary(Func::Factorial),
             Key::Char(c) => match Op::from_char(c) {
-                Some(op) => self.rpn.apply_binary(op),
+                Some(op) => {
+                    self.rpn.finish_entry();
+                    let (y, x) = (self.rpn.y(), self.rpn.x());
+                    let r = self.rpn.apply_binary(op);
+                    if r.is_ok() {
+                        self.print(format!("{}{c}{}", operand(y), operand(x)), self.rpn.x());
+                    }
+                    r
+                }
                 None => Ok(()),
             },
             _ => Ok(()),
         };
         self.show(r);
+    }
+
+    fn rpn_unary(&mut self, f: Func) -> Result<(), CalcError> {
+        self.rpn.finish_entry();
+        let x = self.rpn.x();
+        let r = self.rpn.apply_unary(f, self.angle);
+        if r.is_ok() && !f.is_constant() {
+            let x = format_number(x, NumberBase::Decimal);
+            let text = match f {
+                Func::Square | Func::Cube | Func::Factorial => format!("({x}){}", f.alg_insert()),
+                _ => format!("{}{x})", f.alg_insert()),
+            };
+            self.print(text, self.rpn.x());
+        }
+        r
+    }
+
+    /// Put a line on the tape.
+    fn print(&mut self, expr: String, result: f64) {
+        self.history.push(HistoryEntry { expr, result });
+        if self.history.len() > HISTORY_MAX {
+            self.history.remove(0);
+        }
+    }
+
+    fn set_input(&mut self, s: String) {
+        self.at = s.len();
+        self.input = s;
     }
 
     fn show(&mut self, r: Result<(), CalcError>) {
@@ -371,7 +433,7 @@ impl Calculator {
             MenuAction::Func(f) => match self.mode {
                 Mode::Algebraic => self.alg_function(f),
                 Mode::Rpn => {
-                    let r = self.rpn.apply_unary(f, self.angle);
+                    let r = self.rpn_unary(f);
                     self.show(r);
                 }
             },
@@ -382,7 +444,7 @@ impl Calculator {
                     } else {
                         let wrapped = format!("-({})", self.input);
                         if wrapped.chars().count() <= MAX_INPUT {
-                            self.input = wrapped;
+                            self.set_input(wrapped);
                         }
                     }
                 }
@@ -401,14 +463,15 @@ impl Calculator {
     fn alg_insert(&mut self, s: &str) {
         self.browse = None;
         if self.input.chars().count() + s.chars().count() <= MAX_INPUT {
-            self.input.push_str(s);
+            self.input.insert_str(self.at, s);
+            self.at += s.len();
         }
     }
 
     /// Insert a function chosen from a menu so that it can't fuse with what is
     /// already typed: 1/x after 5 used to read "51/(", and 10^x "510^(".
     fn alg_function(&mut self, f: Func) {
-        let last = self.input.trim_end().chars().last();
+        let last = self.input[..self.at].trim_end().chars().last();
         let after_letter = last.is_some_and(|c| c.is_ascii_alphabetic());
         let after_digit = last.is_some_and(|c| c.is_ascii_digit() || c == '.');
         let after_operand = after_letter || after_digit || matches!(last, Some(')' | ']' | '!' | 'π'));
@@ -424,30 +487,33 @@ impl Calculator {
         self.alg_insert(&text);
     }
 
+    /// The input as it is worked out: carrying on from the last answer, and
+    /// with the brackets at the end closed. Menu functions open one.
+    fn prepared(&self) -> String {
+        let mut expr = if parser::continues_ans(&self.input) {
+            format!("ans{}", self.input.trim_start())
+        } else {
+            self.input.clone()
+        };
+        let count = |set: [char; 2]| expr.chars().filter(|c| set.contains(c)).count();
+        for _ in count([')', ']'])..count(['(', '[']) {
+            expr.push(')');
+        }
+        expr
+    }
+
     fn alg_evaluate(&mut self) {
         if self.input.trim().is_empty() {
             // Nothing typed: the last sum comes back, to change or run again.
             self.browse = None;
             return self.browse_history(-1);
         }
-        let mut expr = if parser::continues_ans(&self.input) {
-            format!("ans{}", self.input.trim_start())
-        } else {
-            self.input.clone()
-        };
-        // Menu functions open a bracket, so closing it at the end is optional.
-        let count = |set: [char; 2]| expr.chars().filter(|c| set.contains(c)).count();
-        for _ in count([')', ']'])..count(['(', '[']) {
-            expr.push(')');
-        }
+        let expr = self.prepared();
         match parser::calculate(&expr, self.ans, self.angle) {
             Ok(v) => {
                 self.ans = v;
-                self.history.push(HistoryEntry { expr, result: v });
-                if self.history.len() > HISTORY_MAX {
-                    self.history.remove(0);
-                }
-                self.input.clear();
+                self.print(expr, v);
+                self.set_input(String::new());
                 self.browse = None;
             }
             Err(e) => self.error = Some(e.message()),
@@ -468,10 +534,10 @@ impl Calculator {
             (Some(_), false) => None,
         };
         self.browse = next;
-        self.input = match next {
+        self.set_input(match next {
             Some(i) => self.history[i].expr.clone(),
             None => String::new(),
-        };
+        });
     }
 
     fn current_value(&mut self) -> f64 {
@@ -496,7 +562,7 @@ impl Calculator {
         match self.mode {
             Mode::Algebraic => {
                 let text = format_exact(v);
-                let after_number = self.input.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
+                let after_number = self.input[..self.at].chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || c == '.');
                 let insert = if v < 0.0 || after_number { format!("({text})") } else { text };
                 self.alg_insert(&insert);
             }
@@ -526,13 +592,19 @@ impl Calculator {
     fn clear_all(&mut self) {
         match self.mode {
             Mode::Algebraic => {
-                self.input.clear();
+                self.set_input(String::new());
                 self.ans = 0.0;
                 self.browse = None;
             }
             Mode::Rpn => self.rpn.clear_all(),
         }
     }
+}
+
+/// A number as part of a sum: a negative one needs brackets.
+fn operand(v: f64) -> String {
+    let s = format_number(v, NumberBase::Decimal);
+    if v < 0.0 { format!("({s})") } else { s }
 }
 
 /// Characters that may be typed into an algebraic expression. Upper-case

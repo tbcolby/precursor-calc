@@ -28,7 +28,7 @@ fn unknown_keys_never_leave() {
         let mut c = Calculator::new();
         press(&mut c, mode_keys);
         let actions = press(&mut c, "←→↑↓,?Zqwyz#~@\u{F700}😊福");
-        assert!(actions.iter().all(|a| *a == Action::Stay), "{:?}", actions);
+        assert!(actions.iter().all(|a| *a == Action::Stay), "{actions:?}");
         // in a menu too
         press(&mut c, "\u{11}");
         let actions = press(&mut c, "zq,?←\r");
@@ -363,4 +363,95 @@ fn enter_on_nothing_brings_the_last_sum_back() {
         c.on_key(Key::from_char(k).unwrap());
     }
     assert_eq!(c.ans(), 8.0, "ans+3, twice");
+}
+
+#[test]
+fn the_answer_shows_before_enter() {
+    let mut c = Calculator::new();
+    for (typed, so_far) in [("4", None), ("0", None), ("+", None), ("2", Some(42.0)), ("*", None), ("(", None), ("3", Some(46.0))] {
+        press(&mut c, typed);
+        assert_eq!(c.so_far(), so_far, "after {}", c.input());
+        assert!(c.error().is_none(), "nothing is said about a sum that isn't finished");
+    }
+    press(&mut c, "\r*2");
+    assert_eq!((c.ans(), c.so_far()), (46.0, Some(92.0)));
+    press(&mut c, "/0");
+    assert_eq!(c.so_far(), None);
+}
+
+#[test]
+fn a_sum_can_be_mended_in_the_middle() {
+    let mut c = Calculator::new();
+    press(&mut c, "12+4\u{2190}\u{2190}");
+    assert_eq!(c.input_at_cursor(), ("12", "+4"));
+    press(&mut c, "5");
+    c.on_key(Key::Backspace);
+    c.on_key(Key::Backspace);
+    press(&mut c, "0");
+    assert_eq!(c.input(), "10+4");
+    for _ in 0..9 {
+        c.on_key(Key::Left);
+    }
+    c.on_key(Key::Backspace);
+    c.on_key(Key::F(1));
+    press(&mut c, "1");
+    assert_eq!(c.input_at_cursor(), ("sqrt(", "10+4"));
+    for _ in 0..9 {
+        c.on_key(Key::Right);
+    }
+    press(&mut c, "\u{3c0}");
+    assert_eq!(c.input(), "sqrt(10+4\u{3c0}");
+    c.on_key(Key::Left);
+    c.on_key(Key::Right);
+    c.on_key(Key::Backspace);
+    c.on_key(Key::Up);
+    assert_eq!(c.input_at_cursor(), ("sqrt(10+4", ""), "nothing on the tape yet");
+}
+
+#[test]
+fn rpn_prints_on_the_tape_too() {
+    let mut c = rpn();
+    press(&mut c, "3\r4+5n*");
+    c.on_key(Key::F(1));
+    press(&mut c, "2");
+    press(&mut c, "0/");
+    assert_eq!(c.error(), Some("Error: divide by zero"));
+    c.on_key(Key::F(1));
+    press(&mut c, "9");
+    let tape: Vec<(&str, f64)> = c.tape().iter().map(|h| (h.expr.as_str(), h.result)).collect();
+    assert_eq!(tape, [("3+4", 7.0), ("7*(-5)", -35.0), ("(-35)^2", 1225.0)], "no constants, no failures");
+    // Every line reads as a sum with the same answer.
+    for h in c.tape() {
+        assert_eq!(crate::parser::calculate(&h.expr, 0.0, AngleMode::Degrees), Ok(h.result), "{}", h.expr);
+    }
+}
+
+#[test]
+fn every_function_prints_a_line_that_can_be_worked_out() {
+    for menu in [1, 2, 3] {
+        for key in "1234567890".chars() {
+            let mut c = rpn();
+            press(&mut c, "1\r");
+            c.on_key(Key::F(menu));
+            press(&mut c, &String::from(key));
+            for h in c.tape() {
+                assert_eq!(crate::parser::calculate(&h.expr, 0.0, AngleMode::Degrees), Ok(h.result), "{}", h.expr);
+            }
+        }
+    }
+}
+
+#[test]
+fn random_keys_keep_the_cursor_in_the_text() {
+    let mut c = Calculator::new();
+    let mut x = 5u32;
+    let keys: Vec<Key> = "0123456789.+-*/^%()!=\u{3c0}ansiqrtMABCSK \u{2190}\u{2192}\u{2191}\u{2193}\u{2190}\u{2191}\r\u{8}\u{11}\u{12}\u{13}".chars().filter_map(Key::from_char).collect();
+    for _ in 0..60_000 {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        c.on_key(keys[(x >> 9) as usize % keys.len()]);
+        let (a, b) = c.input_at_cursor();
+        assert_eq!(a.len() + b.len(), c.input().len());
+        assert!(c.marked().is_none_or(|i| i < c.tape().len()));
+        assert!(c.so_far().is_none_or(f64::is_finite));
+    }
 }

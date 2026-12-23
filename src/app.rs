@@ -2,12 +2,17 @@
 
 use calc_core::{Action, Calculator, LoadError, Saved};
 use precursor_appkit::keys::Key;
+use precursor_appkit::pump::Pump;
 use precursor_appkit::screen::Screen;
 use precursor_appkit::store::Store;
 
 /// PDDB dictionary and key. Same names as the original app so old settings load.
 pub const DICT: &str = "calc.settings";
 const KEY: &str = "state";
+/// Where a damaged save is put, so that nothing is thrown away.
+const DAMAGED: &str = "state.damaged";
+/// What changed is saved after one to two of these without a key.
+pub const PAUSE_MS: usize = 2_500;
 
 pub struct App {
     screen: Screen,
@@ -18,13 +23,17 @@ pub struct App {
     /// Saved data couldn't be used; don't overwrite it until the user says so.
     read_only: bool,
     status: String,
+    /// Runs from a key until the state is saved.
+    pump: Option<Pump>,
+    /// A key came since the last tick.
+    busy: bool,
 }
 
 impl App {
     pub fn new(screen: Screen, store: Store) -> Self {
         let calc = Calculator::new();
         let last_saved = calc.to_saved();
-        let mut app = Self { screen, store, calc, last_saved, read_only: false, status: String::new() };
+        let mut app = Self { screen, store, calc, last_saved, read_only: false, status: String::new(), pump: None, busy: false };
         app.reload();
         app.draw();
         app
@@ -50,15 +59,35 @@ impl App {
             Ok(None) => {}
             Err(e) => {
                 log::error!("couldn't load saved state: {:?}", e);
-                self.read_only = true;
-                self.status = "Saved data unreadable; not saving (F3 w overwrites)".into();
+                // Keep the bytes and carry on with a clean tape. Without a copy
+                // the old ones stay where they are and nothing is saved.
+                let kept = match self.store.read_bytes(KEY) {
+                    Ok(Some(bytes)) => self.store.write_bytes(DAMAGED, &bytes).is_ok(),
+                    _ => false,
+                };
+                self.read_only = !kept;
+                self.status = if kept { "The saved tape was damaged. A copy was kept." } else { "Can't read the saved tape. F3 w starts a new one." }.into();
             }
         }
         self.last_saved = self.calc.to_saved();
     }
 
+    pub fn attach_pump(&mut self, pump: Pump) { self.pump = Some(pump); }
+
+    /// Save once a whole tick has gone by without a key. True if that left something to say.
+    pub fn tick(&mut self) -> bool {
+        if core::mem::take(&mut self.busy) {
+            return false;
+        }
+        self.save();
+        !self.status.is_empty()
+    }
+
     /// Write state if it changed since the last save.
     pub fn save(&mut self) {
+        if let Some(p) = &self.pump {
+            p.stop();
+        }
         if self.read_only {
             return;
         }
@@ -80,6 +109,10 @@ impl App {
 
     pub fn on_key(&mut self, key: Key) -> Action {
         let action = self.calc.on_key(key);
+        self.busy = true;
+        if let Some(p) = &self.pump {
+            p.run();
+        }
         if self.calc.take_overwrite_request() && self.read_only {
             self.read_only = false;
             self.last_saved = Saved::default(); // force the next save

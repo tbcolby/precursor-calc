@@ -693,7 +693,7 @@ mod tests {
             Cbrt, Abs, Floor, Ceil, Round, Negate,
         ] {
             let name = f.alg_insert().trim_end_matches('(');
-            assert_eq!(Func::from_name(name), Some(f), "{:?}", f);
+            assert_eq!(Func::from_name(name), Some(f), "{f:?}");
         }
         assert_eq!(Func::from_name("fact"), Some(Factorial));
         assert_eq!(Func::from_name("exp10"), Some(Exp10));

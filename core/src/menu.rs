@@ -132,7 +132,7 @@ mod tests {
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());
                 for b in &items[i + 1..] {
-                    assert_ne!(a.key, b.key, "{:?}", m);
+                    assert_ne!(a.key, b.key, "{m:?}");
                 }
             }
         }

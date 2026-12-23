@@ -2,7 +2,7 @@
 
 A scientific calculator for [Precursor](https://precursor.dev) on the Xous OS, with an algebraic (infix) mode and an HP-style four-level RPN mode. All arithmetic is 64-bit floating point.
 
-Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass (`cd core && cargo test`). **Not yet verified on Renode or hardware**: `capture.py` is written but the Renode capture hasn't been run. Screenshots in `screenshots/` are from version 0.1 and show the old layout.
+Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass (`cd core && cargo test`). Used on real Xous in an emulator, with tapes written by version 0.2 and with damaged ones. **Not tested on a real device.** Screenshots in `screenshots/` are from version 0.1 and show the old layout.
 
 ## Features
 
@@ -12,7 +12,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Errors, never crashes**: division by zero, overflow (any non-finite result), domain errors and syntax errors are shown on screen. Exact trig at the usual angles (`sin(180) = 0`, `sin(30) = 0.5`, `tan(45) = 1`); `tan` at a pole is an error.
 - **Display**: up to 12 significant digits (no `12345678.9000000004`; `0.1+0.2-0.3` is 0), scientific notation from 1e12 and below 1e-4. HEX/OCT/BIN show the integer part: a `~` prefix marks a truncated fraction, values beyond 64-bit show "out of range".
 - **Memory** M0–M9, **angle modes** DEG/RAD/GRAD, **display bases** DEC/HEX/OCT/BIN.
-- **History tape** of algebraic results; ↑ ↓ recall earlier expressions into the input line.
+- **A paper tape** of the last 60 sums, in both modes, that is still there tomorrow. ↑ ↓ mark a sum on it and bring it back to change or work out again. RPN prints sums too: `3 ENTER 4 +` is `3+4`, `7`.
+- **The answer so far** grows while you type, before you press Enter.
+- **Mend a sum in the middle**: ← → move the cursor.
 
 ## Keys
 
@@ -32,7 +34,8 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | F1 / F2 / F3 | Math / Trig / More menu |
 | | F4 | Leave the app (it stays running; state is saved if it changed) |
 | Algebraic | `a-z` `( ) !` | Type function names, `ans`, `pi`, `e` |
-| | ↑ ↓ | Previous / next expression from history |
+| | ↑ ↓ | Bring back a sum from the tape |
+| | ← → | Move in the sum |
 | RPN | `n` | CHS (change sign; the exponent's sign during EEX) |
 | | `e` | EEX (exponent entry) |
 | | `x` | Swap X and Y |
@@ -51,21 +54,19 @@ In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1
 
 | PDDB dictionary | Key | Contents |
 |---|---|---|
-| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, last 20 history entries |
+| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, the last 60 sums |
 
-- Written through `precursor-appkit`'s `Store` (delete then rewrite in the key's basis, then sync), so a shorter record never leaves a stale tail. Version 0.1 wrote over the old value in place, which corrupted the record whenever it got shorter.
-- Saved only when the state changed, on leaving the app or losing focus.
+- Written through `precursor-appkit`'s `Store`, which writes a spare copy first so that a power cut can't lose the tape, and a shorter record never leaves a stale tail. Version 0.1 wrote over the old value in place, which corrupted the record whenever it got shorter.
+- Saved when something changed: 2.5 to 5 seconds after the last key, on leaving the app, and on losing focus.
 - Reloaded when a PDDB basis is locked or unlocked.
-- Version 0.1 records still load. A record that can't be parsed, or that a newer version wrote, is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
+- Version 0.1 records still load. A damaged record is copied to `state.damaged` and the tape starts clean. A record that a newer version wrote is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
 - Non-finite values can't be stored (all results are checked), so the record always round-trips.
 
 ## Limitations
 
 - HEX/OCT/BIN are display-only; entry is always decimal.
 - No complex numbers, units, equation solver, graphing or programmability.
-- The history tape records algebraic evaluations only, not RPN operations.
-- Long algebraic input scrolls to show its end; there is no cursor movement inside the expression.
-- Screen layout hasn't been checked on a device yet. Renode capture not yet run.
+- RPN constants and stack moves are not printed on the tape.
 
 ## Building
 
