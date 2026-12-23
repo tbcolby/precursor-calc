@@ -62,8 +62,9 @@ fn function_keys_are_real_codes() {
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Trig), "the same key turns the page");
     c.on_key(Key::Right);
     assert_eq!(c.overlay(), Overlay::Menu(MenuId::Algebra));
-    c.on_key(Key::F(1));
-    c.on_key(Key::F(1));
+    for _ in 0..4 {
+        c.on_key(Key::F(1));
+    }
     c.on_key(Key::F(1));
     assert_eq!(c.overlay(), Overlay::None, "and closes after the last");
     c.on_key(Key::F(3));
@@ -567,7 +568,7 @@ fn random_keys_on_every_screen() {
     let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 6];
+    let mut seen = [0; 7];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
@@ -578,17 +579,17 @@ fn random_keys_on_every_screen() {
                 c.on_key(Key::F(4));
             }
             press(&mut c, "CC");
-            if i % 1500 == 0 {
+            if i % 2100 == 0 {
                 c.on_key(Key::F(3));
                 press(&mut c, "g");
             } else {
-                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r"][i / 300 % 4]);
+                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)"][i / 300 % 6]);
                 c.on_key(Key::F(2));
             }
         }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         c.on_key(all[(seed >> 33) as usize % all.len()]);
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5 }] += 1;
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
@@ -649,4 +650,22 @@ fn complex_answers_are_kept_and_drawn() {
     let mut d = Calculator::new();
     d.load(serde_json::from_str(&serde_json::to_string(&c.to_saved()).unwrap()).unwrap()).unwrap();
     assert_eq!(d.names().ans.num, c.names().ans.num);
+}
+
+#[test]
+fn data_is_drawn_and_fitted() {
+    let mut c = Calculator::new();
+    press(&mut c, "d=[1,2,3,4,5;2.1,3.9,6.2,7.8,10.1]\r");
+    c.on_key(Key::F(2));
+    let View::Data(d) = c.view() else { panic!() };
+    assert_eq!((d.title(), d.xs.len()), ("Points", 5));
+    c.on_key(Key::Down);
+    let View::Data(d) = c.view() else { panic!() };
+    assert_eq!(d.fit.as_ref().unwrap().text, "1.99x + 0.05");
+    press(&mut c, "s");
+    c.on_key(Key::F(4));
+    press(&mut c, "fit(10)\r");
+    assert_eq!(c.answer().0, "19.95");
+    let c = alg("mean([1,2,4])");
+    assert_eq!(c.answer(), ("2.33333333333".into(), "= 7/3".into()));
 }

@@ -15,6 +15,7 @@ use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::graph::{can_plot, Graph};
 use crate::grid::Sheet;
+use crate::stats::Data;
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
 use crate::rpn::RpnStack;
@@ -83,6 +84,8 @@ pub enum View {
     Sheet(Sheet),
     /// Numbers with an i, as places on a plane.
     Plane(Plane),
+    /// A list or pairs, drawn.
+    Data(alloc::boxed::Box<Data>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +245,9 @@ impl Calculator {
         (v.text(self.base), Self::aside(v))
     }
 
+    /// Where the dice start: from the device's own source of chance.
+    pub fn shake(&mut self, seed: u64) { self.names.dice.set(seed) }
+
     /// The last answer when it is a grid, to be drawn as one.
     pub fn answer_grid(&self) -> Option<&crate::grid::Grid> {
         match &self.last {
@@ -390,7 +396,7 @@ impl Calculator {
     /// What each name stands for, as it would be typed.
     fn named(&self) -> Vec<(String, String)> {
         let numbers = self.names.numbers.iter().map(|(n, v)| (n.clone(), v.typed()));
-        let functions = self.names.functions.iter().map(|f| (format!("{}({})", f.name, f.params.join(",")), f.body.text()));
+        let functions = self.names.functions.iter().map(|f| (format!("{}({})", f.name, f.params.join(",")), f.body.typed()));
         numbers.chain(functions).collect()
     }
 
@@ -460,6 +466,8 @@ impl Calculator {
             Key::Right if menu.next().is_some() => self.overlay = menu.next().map_or(Overlay::None, Overlay::Menu),
             Key::Left => {
                 self.overlay = Overlay::Menu(match menu {
+                    MenuId::Chance => MenuId::Stats,
+                    MenuId::Stats => MenuId::Complex,
                     MenuId::Complex => MenuId::Grids,
                     MenuId::Grids => MenuId::Algebra,
                     MenuId::Algebra => MenuId::Trig,
@@ -788,6 +796,15 @@ impl Calculator {
                 return;
             }
         }
+        // A list or pairs of numbers, typed or the last answer, is drawn as data.
+        let typed = if text.trim().is_empty() { Some(self.names.ans.num.clone()) } else { self.names.answer(&text).ok().and_then(|a| if let Answer::Value(v) | Answer::Named(_, v) = a { Some(v.num) } else { None }) };
+        if let Some(Num::Grid(g)) = &typed {
+            match Data::new(g) {
+                Some(d) => self.view = View::Data(alloc::boxed::Box::new(d)),
+                None => self.error = Some("F2 draws a list, or two rows or columns".into()),
+            }
+            return;
+        }
         let mut lines = self.graphs.clone();
         if !text.trim().is_empty() {
             let line = String::from(text.trim());
@@ -921,6 +938,31 @@ impl Calculator {
                 }
                 _ if close => self.view = View::Sums,
                 _ => {}
+            },
+            View::Data(d) => match key {
+                Key::F(_) | Key::Backspace => self.view = View::Sums,
+                Key::Left => d.go(-1),
+                Key::Right => d.go(1),
+                Key::Down | Key::Enter | Key::Char(' ') => d.turn(1),
+                Key::Up => d.turn(-1),
+                Key::Char(c) => match c.to_ascii_lowercase() {
+                    '+' | '=' => d.more_bars(1),
+                    '-' => d.more_bars(-1),
+                    'n' | 'r' => d.extra = !d.extra,
+                    'b' => d.best(),
+                    'd' => {
+                        let page = Page { title: d.title().into(), parts: d.about(), top: 0 };
+                        self.view = View::Page(page);
+                    }
+                    's' => d.said = match &d.fit {
+                        Some(f) => match self.names.enter(&format!("fit(x)={}", f.typed)) {
+                            Ok(_) => "Kept: now fit(10) tells you what to expect".into(),
+                            Err(e) => e.message(),
+                        },
+                        None => "Up and down pick a curve first".into(),
+                    },
+                    _ => {}
+                },
             },
             View::Plane(p) => match key {
                 Key::Right | Key::Down | Key::Enter => p.at = (p.at + 1) % p.points.len(),
@@ -1108,6 +1150,9 @@ fn about(v: &Value, add: &mut dyn FnMut(&str, String)) {
         return;
     }
     if let Num::Grid(g) = &n {
+        if let Some(d) = Data::new(g).filter(|_| g.is_list() || g.rows.max(g.cols) > crate::grid::MOST_SIDE / 2) {
+            d.about().into_iter().for_each(|(h, t)| add(&h, t));
+        }
         add(&format!("{} by {}", g.rows, g.cols), g.lines());
         let mut none = Vec::new();
         if g.rows == g.cols && g.rows <= crate::grid::MOST_SIDE {

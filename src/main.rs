@@ -7,7 +7,7 @@ mod app;
 mod ui;
 
 use num_traits::{FromPrimitive, ToPrimitive};
-use precursor_appkit::{app as kit, keys, pump, store};
+use precursor_appkit::{app as kit, keys, pump, rng, store};
 
 /// xous-names server name. Any unique string; NOT the GAM app name.
 const SERVER_NAME: &str = "_Calc Scientific_";
@@ -48,7 +48,7 @@ fn main() -> ! {
     let store = store::Store::open(app::DICT);
     store::watch_bases(xous::connect(sid).unwrap(), AppOp::BasisChanged.to_usize().unwrap());
 
-    let mut app = app::App::new(reg.screen.buffered(), store);
+    let mut app = app::App::new(reg.screen.buffered(), store, rng::Trng::new(&xns).ok());
     app.attach_pump(pump::Pump::spawn(xous::connect(sid).unwrap(), AppOp::Tick.to_usize().unwrap(), app::PAUSE_MS));
     let mut foreground = true;
 

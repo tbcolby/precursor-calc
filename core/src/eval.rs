@@ -12,6 +12,7 @@ use crate::expr::{self, Known, Line, Node, Target};
 use crate::format::{format_decimal, format_number};
 use crate::grid::{Grid, Steps};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
+use crate::stats;
 use crate::units::{base_label, kind_name, Dim, Unit, NONE};
 
 /// Functions inside functions. More goes round in circles.
@@ -186,7 +187,7 @@ impl Num {
         Num::or(exact, rounded)
     }
 
-    fn fraction(&self) -> Option<String> {
+    pub fn fraction(&self) -> Option<String> {
         if let Num::Complex(p) = self {
             let any = p.0.fraction().is_some() || p.1.fraction().is_some();
             return (any && self.is_exact_all()).then(|| self.short());
@@ -321,10 +322,12 @@ pub struct Names {
     pub numbers: Vec<(String, Value)>,
     pub functions: Vec<Own>,
     pub angle: AngleMode,
+    /// Where the dice are. Set it from something nobody can guess.
+    pub dice: core::cell::Cell<u64>,
 }
 
 impl Default for Names {
-    fn default() -> Self { Names { ans: Value::from(Rat::zero()), numbers: Vec::new(), functions: Vec::new(), angle: AngleMode::Degrees } }
+    fn default() -> Self { Names { ans: Value::from(Rat::zero()), numbers: Vec::new(), functions: Vec::new(), angle: AngleMode::Degrees, dice: core::cell::Cell::new(1) } }
 }
 
 /// One answer: as written by hand, and as a rounded number.
@@ -501,6 +504,10 @@ impl Names {
                 };
                 Ok(Answer::Worked { value: Value::from_num(num), steps })
             }
+            ("ttest" | "chitest" | "tint", _) => {
+                let (value, steps) = self.test(name, args, &[], 0)?;
+                Ok(Answer::Worked { value, steps })
+            }
             ("eig", [a]) => calculus::eigen(plain(self.value(a)?)?.grid().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]"))?),
             ("factor", [a]) => {
                 let n = whole(self.value(a)?)?;
@@ -596,6 +603,28 @@ impl Names {
         }
     }
 
+    /// A test, and how it was done.
+    fn test(&self, name: &str, args: &[Node], local: &[(String, Value)], depth: usize) -> Result<(Value, Steps), CalcError> {
+        let mut steps = Steps::new();
+        let all = args.iter().map(|a| plain(self.eval(a, local, depth)?)).collect::<Result<Vec<_>, _>>()?;
+        let v = match (name, &all[..]) {
+            ("ttest", [Num::Grid(a), Num::Grid(b)]) => Value::from(stats::t_two(&a.cells, &b.cells, &mut steps)?),
+            ("ttest", [Num::Grid(a), m]) if m.to_f64().is_finite() => Value::from(stats::t_one(&a.cells, m.to_f64(), &mut steps)?),
+            ("chitest", [Num::Grid(g)]) => Value::from(stats::chi_test(g, &mut steps)?),
+            ("tint", [Num::Grid(a), rest @ ..]) => {
+                let (low, high) = stats::interval(&a.cells, rest.first().map_or(0.95, Num::to_f64), &mut steps)?;
+                Value::from_num(Num::Grid(Box::new(Grid::row(alloc::vec![Num::Real(low), Num::Real(high)])?)))
+            }
+            ("ttest", _) => return Err(CalcError::Domain("As in ttest(a,b) or ttest(a,5), a being a list")),
+            ("chitest", _) => return Err(CalcError::Domain("As in chitest([10,20;30,25])")),
+            _ => return Err(CalcError::Domain("As in tint([4,5,6],95%)")),
+        };
+        if !v.num.grid().map_or(v.num.size().is_finite(), |g| g.cells.iter().all(|c| c.size().is_finite())) {
+            return Err(CalcError::Domain("That needs a list of plain numbers"));
+        }
+        Ok((v, steps))
+    }
+
     fn call(&self, name: &str, args: &[Node], local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
         if let Some(f) = self.functions.iter().find(|f| f.name == name) {
             if depth >= DEEPEST {
@@ -614,6 +643,63 @@ impl Names {
         let grid = |i: usize| -> Result<Grid, CalcError> { plain(go(i)?)?.grid().cloned().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]")) };
         let whole_grid = |g: Grid| Value::from_num(Num::Grid(Box::new(g)));
         match name {
+            "mean" | "median" | "mode" | "sd" | "sdp" | "var" | "varp" | "quart" | "count" | "sort" => {
+                // A list, or the numbers one after the other.
+                let list = match plain(go(0)?)? {
+                    Num::Grid(g) => g.cells,
+                    _ if name == "quart" => return Err(CalcError::Domain("As in quart([1,2,3,4],1)")),
+                    _ => (0..args.len()).map(|i| plain(go(i)?)).collect::<Result<Vec<_>, _>>()?,
+                };
+                Ok(match name {
+                    "mean" => Value::from_num(stats::mean(&list)?),
+                    "median" => Value::from_num(stats::quartile(&list, 2)?),
+                    "sd" | "sdp" => Value::from_num(stats::spread(&list, name == "sd")?),
+                    "var" | "varp" => Value::from_num(stats::variance(&list, name == "var")?),
+                    "quart" => Value::from_num(stats::quartile(&list, whole(go(1)?)?.to_i64().unwrap_or(0).clamp(0, 9) as usize)?),
+                    "count" => Value::from(Rat::from(list.len() as i64)),
+                    "sort" => whole_grid(Grid::row(stats::sorted(&list)?)?),
+                    _ => {
+                        let mut most = stats::most_common(&list)?;
+                        if most.len() == 1 { Value::from_num(most.remove(0)) } else { whole_grid(Grid::row(most)?) }
+                    }
+                })
+            }
+            "corr" => stats::correlation(&grid(0)?.cells, &grid(1)?.cells).map(Value::from_num),
+            "ttest" | "chitest" | "tint" => self.test(name, args, local, depth).map(|v| v.0),
+            "rand" | "randint" | "randnorm" => {
+                let all = (0..args.len()).map(|i| Ok(plain(go(i)?)?.to_f64())).collect::<Result<Vec<f64>, CalcError>>()?;
+                // One, or as many as the last number says.
+                let (one, many): (Box<dyn Fn() -> Num + '_>, Option<f64>) = match (name, &all[..]) {
+                    ("rand", rest @ ([] | [_])) => (Box::new(|| Num::Real(stats::roll(&self.dice))), rest.first().copied()),
+                    ("randint", &[a, b, ref rest @ ..]) if rest.len() < 2 && a <= b && a.fract() == 0.0 && b.fract() == 0.0 && b - a < 1e15 => (Box::new(move || Num::Exact(Rat::from((a + (stats::roll(&self.dice) * (b - a + 1.0)).floor()) as i64))), rest.first().copied()),
+                    ("randnorm", &[m, s, ref rest @ ..]) if rest.len() < 2 && s > 0.0 => (Box::new(move || {
+                        // Box and Muller: two flat ones make a round one.
+                        let (u, v) = (1.0 - stats::roll(&self.dice), stats::roll(&self.dice));
+                        Num::Real(m + s * (-2.0 * u.ln()).sqrt() * (2.0 * core::f64::consts::PI * v).cos())
+                    }), rest.first().copied()),
+                    ("rand", _) => return Err(CalcError::Domain("As in rand() or rand(10)")),
+                    ("randint", _) => return Err(CalcError::Domain("As in randint(1,6) or randint(1,6,10)")),
+                    _ => return Err(CalcError::Domain("As in randnorm(100,15) or randnorm(100,15,30)")),
+                };
+                match many {
+                    None => Ok(Value::from_num(one())),
+                    Some(n) if n >= 1.0 && n <= crate::grid::MOST_CELLS as f64 => Ok(whole_grid(Grid::row((0..n as usize).map(|_| one()).collect())?)),
+                    Some(_) => Err(CalcError::Domain("From 1 to 400 of them")),
+                }
+            }
+            _ if stats::CHANCES.contains(&name) => {
+                let all = (0..args.len()).map(|i| plain(go(i)?)).collect::<Result<Vec<_>, _>>()?;
+                if let ("binompdf", [Num::Exact(n), Num::Exact(p), Num::Exact(k)]) = (name, &all[..]) {
+                    if let Some(r) = stats::binomial(n, p, k) {
+                        return Ok(Value::from(r));
+                    }
+                }
+                if all.iter().any(|n| matches!(n, Num::Grid(_) | Num::Complex(_))) {
+                    return Err(CalcError::Domain("That needs plain numbers"));
+                }
+                let all: Vec<f64> = all.iter().map(Num::to_f64).collect();
+                stats::chance(name, &all).unwrap_or(Err(CalcError::Syntax)).map(Value::from)
+            }
             "det" => grid(0)?.det(&mut Vec::new()).map(Value::from_num),
             "inv" => match plain(go(0)?)? {
                 Num::Grid(g) => g.inverse(&mut Vec::new()).map(whole_grid),

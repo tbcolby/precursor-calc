@@ -1,6 +1,6 @@
 [package]
 name = "calc-core"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Pure logic for the Precursor calculator: functions, infix parser, HP-style RPN stack, number formatting and the key-driven controller. No Xous dependencies."
 license = "Apache-2.0"

@@ -3,6 +3,7 @@
 use calc_core::{Action, Calculator, LoadError, Saved};
 use precursor_appkit::keys::Key;
 use precursor_appkit::pump::Pump;
+use precursor_appkit::rng::Trng;
 use precursor_appkit::screen::Screen;
 use precursor_appkit::store::Store;
 
@@ -17,6 +18,8 @@ pub const PAUSE_MS: usize = 2_500;
 pub struct App {
     screen: Screen,
     store: Store,
+    /// For dice. If it is out of reach they always start in the same place.
+    trng: Option<Trng>,
     calc: Calculator,
     /// What is on flash, so we only write when something changed.
     last_saved: Saved,
@@ -30,10 +33,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(screen: Screen, store: Store) -> Self {
+    pub fn new(screen: Screen, store: Store, trng: Option<Trng>) -> Self {
         let calc = Calculator::new();
         let last_saved = calc.to_saved();
-        let mut app = Self { screen, store, calc, last_saved, read_only: false, status: String::new(), pump: None, busy: false };
+        let mut app = Self { screen, store, trng, calc, last_saved, read_only: false, status: String::new(), pump: None, busy: false };
         app.reload();
         app.draw();
         app
@@ -45,6 +48,8 @@ impl App {
     /// changes, so state from a just-locked basis doesn't linger.
     pub fn reload(&mut self) {
         self.calc = Calculator::new();
+        let word = || self.trng.as_ref().and_then(|t| t.try_u32().ok()).unwrap_or(0x2027) as u64;
+        self.calc.shake(word() << 32 | word());
         self.read_only = false;
         self.status.clear();
         match self.store.load::<Saved>(KEY) {

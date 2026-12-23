@@ -12,6 +12,7 @@ use crate::expr::{Known, Node};
 use crate::format::format_decimal;
 use crate::functions::{AngleMode, CalcError, Func, Op};
 use crate::grid::Grid;
+use crate::stats;
 
 fn bin(op: Op, a: Node, b: Node) -> Node { Node::Bin(op, Box::new(a), Box::new(b)) }
 fn fun(f: Func, a: Node) -> Node { Node::Fun(f, Box::new(a)) }
@@ -77,6 +78,8 @@ enum Fast {
     Bin(Op, Box<Fast>, Box<Fast>),
     Fun(Func, Box<Fast>),
     Two(Pair, Box<Fast>, Box<Fast>),
+    /// A chance, such as `normpdf`.
+    Chance(&'static str, Vec<Fast>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,7 +112,10 @@ impl Quick {
                     }
                     ("mod", [a, b]) => Fast::Two(Pair::Mod, go(a)?, go(b)?),
                     ("root", [a, b]) => Fast::Two(Pair::Root, go(a)?, go(b)?),
-                    _ => return Err(CalcError::Domain("That can't be followed as x changes")),
+                    (name, all) => match stats::CHANCES.iter().find(|c| **c == name) {
+                        Some(c) => Fast::Chance(c, all.iter().map(|n| ready(n, unknown)).collect::<Result<_, _>>()?),
+                        None => return Err(CalcError::Domain("That can't be followed as x changes")),
+                    },
                 },
                 _ => return Err(CalcError::Domain("That can't be followed as x changes")),
             };
@@ -135,11 +141,13 @@ impl Fast {
             Fast::Fun(f, a) => Fast::Fun(f, go(a)),
             Fast::Bin(op, a, b) => Fast::Bin(op, go(a), go(b)),
             Fast::Two(p, a, b) => Fast::Two(p, go(a), go(b)),
+            Fast::Chance(c, all) => Fast::Chance(c, all.into_iter().map(|a| a.settle(angle)).collect()),
             n => return n,
         };
         let fixed = match &n {
             Fast::Neg(a) | Fast::Fun(_, a) => a.is_fixed(),
             Fast::Bin(_, a, b) | Fast::Two(_, a, b) => a.is_fixed() && b.is_fixed(),
+            Fast::Chance(_, all) => all.iter().all(Fast::is_fixed),
             _ => false,
         };
         if fixed { Fast::Is(n.run(&[], angle)) } else { n }
@@ -162,6 +170,14 @@ impl Fast {
                 }
             }
             Fast::Fun(f, a) => f.evaluate(a.run(x, angle), angle).unwrap_or(f64::NAN),
+            Fast::Chance(name, all) => {
+                let mut v = [0.0; 4];
+                if all.len() > 4 {
+                    return f64::NAN;
+                }
+                v.iter_mut().zip(all).for_each(|(v, a)| *v = a.run(x, angle));
+                stats::chance(name, &v[..all.len()]).and_then(Result::ok).unwrap_or(f64::NAN)
+            }
             Fast::Two(which, a, b) => {
                 let (p, q) = (a.run(x, angle), b.run(x, angle));
                 match which {

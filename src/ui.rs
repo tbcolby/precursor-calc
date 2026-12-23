@@ -6,6 +6,7 @@ use calc_core::bits::Bits;
 use calc_core::calculator::{Plane, Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::grid::{Grid, Sheet};
+use calc_core::stats::{brief, range, Data};
 use calc_core::functions::NumberBase;
 use calc_core::{Calculator, Mode};
 use gam::menu::*;
@@ -381,6 +382,167 @@ fn draw_sheet(screen: &Screen, s: &Sheet) {
     screen.text_in(Point::new(MARGIN + 2, floor + 4), Point::new(w - MARGIN, floor + 4 + regular), GlyphStyle::Bold, &place);
 }
 
+/// A list as bars, a box or a line; pairs as points with the curve that fits.
+fn draw_data(screen: &Screen, d: &Data) {
+    let w = screen.size().x;
+    let pairs = d.is_pairs();
+    let top = screen.header(&format!("{}   {} of them", d.title(), d.xs.len())) + 6;
+    let bottom = screen.footer(match (pairs, d.kind) {
+        (true, 0) => "←→ walk  ↑↓ fit a curve  B best  D all  F4 back",
+        (true, _) => "↑↓ curve  B best  R misses  S keep fit(x)  D all  F4",
+        (false, 0) => "←→ walk  + - bars  N bell  ↑↓ picture  D all  F4",
+        _ => "←→ walk  ↑↓ picture  D all numbers  F4 back",
+    });
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let mut floor = bottom - 2 * regular - 8;
+    let say = |y: isize, style, text: &str| screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + screen.line_height(style)), style, text);
+    say(floor + 4, GlyphStyle::Bold, &if d.said.is_empty() { d.place() } else { d.said.clone() });
+    let under = match &d.fit {
+        Some(f) => format!("y = {}   r2 {}", f.text, brief(f.r2)),
+        None if pairs => "Up and down try six curves".into(),
+        None => {
+            let (m, s) = d.bell();
+            format!("mean {}   spread {}", brief(m), brief(s))
+        }
+    };
+    say(floor + 4 + regular, if under.chars().count() > 38 { GlyphStyle::Small } else { GlyphStyle::Regular }, &under);
+    floor -= small + 4;
+
+    let bars = if !pairs && d.kind == 0 { Some(d.bars()) } else { None };
+    let miss = |i: usize| d.fit.as_ref().map_or(0.0, |f| d.ys[i] - f.at(d.xs[i]));
+    let misses = pairs && d.extra && d.fit.is_some();
+    let count = d.xs.len();
+    let bell = d.bell();
+    // What goes across and what goes up.
+    let across = match (&bars, d.kind) {
+        (Some((l, wide, n)), _) => (*l, l + wide * n.len() as f64),
+        (None, 2) if !pairs => (1.0, count.max(2) as f64),
+        _ => range(&d.xs),
+    };
+    let high_bar = bars.as_ref().map_or(1, |b| b.2.iter().copied().max().unwrap_or(1)) as f64;
+    let bell_at = |x: f64| bars.as_ref().map_or(0.0, |b| count as f64 * b.1 * (-((x - bell.0) / bell.1).powi(2) / 2.0).exp() / (bell.1 * (2.0 * core::f64::consts::PI).sqrt()));
+    let show_bell = bars.is_some() && d.extra && bell.1 > 0.0;
+    let up = if bars.is_some() {
+        (0.0, high_bar.max(if show_bell { bell_at(bell.0) } else { 0.0 }))
+    } else if misses {
+        let far = (0..count).map(|i| miss(i).abs()).fold(1e-300, f64::max);
+        (-far, far)
+    } else {
+        range(if pairs { &d.ys } else { &d.xs })
+    };
+    let widen = |(a, b): (f64, f64), by: f64| if b > a { (a - (b - a) * by, b + (b - a) * by) } else { (a - 1.0, b + 1.0) };
+    let across = if bars.is_some() { across } else { widen(across, 0.05) };
+    let up = if bars.is_some() { (0.0, up.1 * 1.06) } else { widen(up, 0.07) };
+    let (left, right) = (MARGIN + 30, w - MARGIN - 4);
+    let px = |x: f64| left + ((x - across.0) / (across.1 - across.0) * (right - left) as f64).round().clamp(-9999.0, 9999.0) as isize;
+    let py = |y: f64| floor - ((y - up.0) / (up.1 - up.0) * (floor - top) as f64).round().clamp(-9999.0, 9999.0) as isize;
+    let mut rects = Vec::new();
+    // Numbers under and beside it.
+    let steps = |(a, b): (f64, f64), by: f64| (0..30).map(move |i| ((a / by).ceil() + i as f64) * by).take_while(move |v| *v <= b + by * 1e-6);
+    let mut free = 0;
+    for x in steps(across, calc_core::graph::step((across.1 - across.0) * 1.2)) {
+        let text = brief((x * 1e9).round() / 1e9);
+        let half = 4 * text.chars().count() as isize;
+        rects.push((Point::new(px(x), floor), Point::new(px(x), floor + 3)));
+        if px(x) - half > free && px(x) + half < w {
+            screen.text_in(Point::new(px(x) - half, floor + 4), Point::new(px(x) + half + 8, floor + 4 + small), GlyphStyle::Small, &text);
+            free = px(x) + half + 6;
+        }
+    }
+    let flat = !pairs && d.kind == 1;
+    if !flat {
+        for y in steps(up, calc_core::graph::step((up.1 - up.0) * 1.2).max(if bars.is_some() { 1.0 } else { 0.0 })) {
+            screen.text_right(Point::new(left - 5, py(y) - small / 2), 32, GlyphStyle::Small, &calc_core::format::ellipsize(&brief((y * 1e9).round() / 1e9), 5));
+            rects.push((Point::new(left - 3, py(y)), Point::new(left, py(y))));
+        }
+        rects.push((Point::new(left, top), Point::new(left, floor)));
+    }
+    rects.push((Point::new(left, floor), Point::new(right, floor)));
+    if misses {
+        rects.push((Point::new(left, py(0.0)), Point::new(right, py(0.0))));
+    }
+    let mut curve = |f: &dyn Fn(f64) -> f64| {
+        let mut last = None;
+        for x in left..=right {
+            let y = f(across.0 + (across.1 - across.0) * (x - left) as f64 / (right - left) as f64);
+            if !y.is_finite() {
+                last = None;
+                continue;
+            }
+            let here = py(y);
+            let from = last.unwrap_or(here);
+            last = Some(here);
+            let (a, b) = (from.min(here).max(top), from.max(here).min(floor));
+            if a <= b {
+                rects.push((Point::new(x, a), Point::new(x + 1, b)));
+            }
+        }
+    };
+    if show_bell {
+        curve(&bell_at);
+    }
+    if let Some(f) = d.fit.as_ref().filter(|_| !misses) {
+        curve(&|x| f.at(x));
+    }
+    if let Some((l, wide, n)) = &bars {
+        for (i, k) in n.iter().enumerate() {
+            let (a, b, t) = (px(l + wide * i as f64), px(l + wide * (i + 1) as f64), py(*k as f64));
+            if *k == 0 {
+                continue;
+            }
+            // Outlined and hatched; the marked one is solid.
+            rects.extend([(Point::new(a, t), Point::new(b, t)), (Point::new(a, t), Point::new(a, floor)), (Point::new(b, t), Point::new(b, floor))]);
+            if i == d.at {
+                rects.push((Point::new(a + 3, t + 3), Point::new(b - 3, floor - 2)));
+            } else {
+                rects.extend((t + 1..floor).filter(|y| y % 4 == 0).flat_map(|y| (a + 1..b).filter(move |x| (x + y) % 8 == 0).map(move |x| (Point::new(x, y), Point::new(x, y)))));
+            }
+        }
+    } else if flat {
+        let f = d.five().map(px);
+        let (mid, tall) = ((top + floor) / 2 - 30, 44);
+        rects.push((Point::new(f[0], mid), Point::new(f[1], mid + 1)));
+        rects.push((Point::new(f[3], mid), Point::new(f[4], mid + 1)));
+        for (i, x) in f.into_iter().enumerate() {
+            let half = if i == 0 || i == 4 { tall / 2 } else { tall };
+            rects.push((Point::new(x - (i == 2) as isize, mid - half), Point::new(x + 1, mid + half)));
+            if i == d.at {
+                // A pointer from below.
+                rects.extend((0..9).map(|k| (Point::new(x - k, mid + half + 6 + k), Point::new(x + k, mid + half + 6 + k))));
+            }
+        }
+        for y in [mid - tall, mid + tall] {
+            rects.push((Point::new(f[1], y), Point::new(f[3], y + 1)));
+        }
+        // Every number, piled up where they are close.
+        let mut piles = std::collections::HashMap::new();
+        for v in &d.xs {
+            let k: &mut isize = piles.entry(px(*v) / 5).or_insert(0);
+            *k += 1;
+            let y = floor - 1 - 5 * *k;
+            if y > mid + tall + 24 {
+                let x = px(*v) / 5 * 5;
+                rects.push((Point::new(x, y), Point::new(x + 2, y + 2)));
+            }
+        }
+    } else {
+        for i in 0..count {
+            let (x, y) = if pairs { (px(d.xs[i]), py(if misses { miss(i) } else { d.ys[i] })) } else { (px(i as f64 + 1.0), py(d.xs[i])) };
+            if misses {
+                rects.push((Point::new(x, y.min(py(0.0))), Point::new(x, y.max(py(0.0)))));
+            } else if !pairs && i > 0 {
+                screen.line(Point::new(px(i as f64), py(d.xs[i - 1])), Point::new(x, y));
+            }
+            let r = if count > 100 { 1 } else { 2 };
+            rects.push((Point::new(x - r, y - r), Point::new(x + r, y + r)));
+            if i == d.at {
+                rects.extend([(Point::new(x - 7, y - 7), Point::new(x + 7, y - 6)), (Point::new(x - 7, y + 6), Point::new(x + 7, y + 7)), (Point::new(x - 7, y - 7), Point::new(x - 6, y + 7)), (Point::new(x + 6, y - 7), Point::new(x + 7, y + 7))]);
+            }
+        }
+    }
+    screen.fill_rects(rects, PixelColor::Dark);
+}
+
 /// Numbers with an i, as arrows from the middle.
 fn draw_plane(screen: &Screen, p: &Plane) {
     let w = screen.size().x;
@@ -492,6 +654,10 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Data(d) => {
+            draw_data(screen, d);
             return screen.flush();
         }
         View::Plane(p) => {

@@ -64,11 +64,11 @@ pub enum Known {
 
 /// Functions of more than one number, or of a whole expression.
 pub const CALLS: &[&str] =
-    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis"];
+    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis", "mean", "median", "mode", "sd", "sdp", "var", "varp", "quart", "count", "sort", "corr", "rand", "randint", "randnorm", "ttest", "chitest", "tint"];
 
 /// Names that can't be given to something else.
 pub fn reserved(name: &str) -> bool {
-    name == "ans" || name == "i" || matches!(name, "in" | "to" | "as" | "of") || CALLS.contains(&name) || Func::from_name(name).is_some()
+    name == "ans" || name == "i" || matches!(name, "in" | "to" | "as" | "of") || CALLS.contains(&name) || crate::stats::CHANCES.contains(&name) || Func::from_name(name).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -621,6 +621,18 @@ impl Node {
     fn within(&self, least: u8) -> String { if self.grip() < least { format!("({})", self.text()) } else { self.text() } }
 
     /// As it would be typed. It always reads back as the same tree, or one worth the same.
+    /// Something to type that gives this back, with every digit.
+    pub fn typed(&self) -> String {
+        fn full(n: &Node) -> Result<Node, CalcError> {
+            match n {
+                Node::Real(v) if *v < 0.0 => Ok(Node::Neg(Box::new(Node::Name(Num::Real(-v).typed())))),
+                Node::Real(v) => Ok(Node::Name(Num::Real(*v).typed())),
+                n => n.map(&mut full),
+            }
+        }
+        full(self).map_or_else(|_| self.text(), |n| n.text())
+    }
+
     pub fn text(&self) -> String {
         match self {
             Node::Num(r) => r.text(),

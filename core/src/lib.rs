@@ -27,6 +27,7 @@ pub mod grid;
 pub mod menu;
 pub mod parser;
 pub mod rpn;
+pub mod stats;
 pub mod units;
 
 pub use calculator::{Action, Calculator, LoadError, Mode, Overlay, Saved, STATE_VERSION};

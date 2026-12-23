@@ -293,7 +293,7 @@ fn primes_and_factors() {
 #[test]
 fn nonsense_never_crashes() {
     const BITS: &[&str] = &[
-        "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
+        "mean(", "sd(", "rand(", "randint(", "normcdf(", "binompdf(", "ttest(", "tint(", "chitest(", "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
         "c", "ans", "pi", "1e300", "0x", "gcd(", "ncr(", "of", "log2", "root(", "mod(", "ln(", "f(x)=",
     ];
     let mut dice = Dice(5);
@@ -447,4 +447,35 @@ fn complex_numbers() {
         ("sin(2)^2+cos(2)^2", "1"),
     ]);
     assert_eq!(ask(&["z=1/2+3i", "z*2"]), "1 + 6i");
+}
+
+// ---- 0.7: lists and chance ----
+
+#[test]
+fn statistics() {
+    table(&[
+        ("mean([1,2,4])", "7/3"),
+        ("mean(1,2,6)", "3"),
+        ("median([5,1,4,2])", "3"),
+        ("var([1,2,3,4])", "5/3"),
+        ("sdp([2,4,4,4,5,5,7,9])", "2"),
+        ("quart([1,2,3,4,5,6,7],1)", "2"),
+        ("mode([1,2,2,3,3])", "[2, 3]"),
+        ("sort([3,1/2,2])", "[0.5, 2, 3]"),
+        ("count([1,2;3,4])", "4"),
+        ("corr([1,2,3],[2,4,6])", "1"),
+        ("binompdf(10,1/3,3)", "5120/19683"),
+        ("binomcdf(10,0.5,3)", "0.171875"),
+        ("normcdf(-1,1)", "0.682689492137"),
+        ("normcdf(85,115,100,15)", "0.682689492137"),
+        ("invnorm(97.5%)", "1.95996398454"),
+        ("normcdf(1,0,0,0)", "! Those numbers can't be: check their order"),
+        // With 4 degrees of freedom there is a formula; t squared is 648/133.
+        ("round(1e12*(ttest([5.1,4.9,5.6,5.8,5.4],5)-(1-3/4*sqrt(648/133/(1+648/133/4))*(1-648/133/(1+648/133/4)/12))))", "0"),
+        ("mean([])", "! Something is missing"),
+        ("rand(1000)", "! From 1 to 400 of them"),
+        ("randint(3,3,4)", "[3, 3, 3, 3]"),
+        ("solve(normcdf(x)=0.9,x)", "1.28155156554"),
+        ("normcdf(i)", "! That needs plain numbers"),
+    ]);
 }

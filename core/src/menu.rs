@@ -9,6 +9,8 @@ pub enum MenuId {
     Algebra,
     Grids,
     Complex,
+    Stats,
+    Chance,
     More,
 }
 
@@ -29,17 +31,21 @@ impl MenuId {
             MenuId::Trig => Some(MenuId::Algebra),
             MenuId::Algebra => Some(MenuId::Grids),
             MenuId::Grids => Some(MenuId::Complex),
-            MenuId::Complex | MenuId::More => None,
+            MenuId::Complex => Some(MenuId::Stats),
+            MenuId::Stats => Some(MenuId::Chance),
+            MenuId::Chance | MenuId::More => None,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            MenuId::Math => "Functions 1 of 5",
-            MenuId::Trig => "Functions 2 of 5: angles",
-            MenuId::Algebra => "Functions 3 of 5: algebra",
-            MenuId::Grids => "Functions 4 of 5: grids",
-            MenuId::Complex => "Functions 5 of 5: with an i",
+            MenuId::Math => "Functions 1 of 7",
+            MenuId::Trig => "Functions 2 of 7: angles",
+            MenuId::Algebra => "Functions 3 of 7: algebra",
+            MenuId::Grids => "Functions 4 of 7: grids",
+            MenuId::Complex => "Functions 5 of 7: with an i",
+            MenuId::Stats => "Functions 6 of 7: lists",
+            MenuId::Chance => "Functions 7 of 7: chance",
             MenuId::More => "More",
         }
     }
@@ -51,6 +57,8 @@ impl MenuId {
             MenuId::Algebra => ALGEBRA,
             MenuId::Grids => GRIDS,
             MenuId::Complex => COMPLEX,
+            MenuId::Stats => STATS,
+            MenuId::Chance => CHANCE,
             MenuId::More => MORE,
         }
     }
@@ -168,6 +176,32 @@ static COMPLEX: &[MenuItem] = &[
     item('7', "cis(  size 1, that angle", MenuAction::Type("cis(")),
 ];
 
+static STATS: &[MenuItem] = &[
+    item('1', "mean(", MenuAction::Type("mean(")),
+    item('2', "median(", MenuAction::Type("median(")),
+    item('3', "sd(  spread of a sample", MenuAction::Type("sd(")),
+    item('4', "quart(  as in quart(a,1)", MenuAction::Type("quart(")),
+    item('5', "sort(", MenuAction::Type("sort(")),
+    item('6', "corr(  of two lists", MenuAction::Type("corr(")),
+    item('7', "ttest(  one list, or two", MenuAction::Type("ttest(")),
+    item('8', "tint(  where the mean is", MenuAction::Type("tint(")),
+    item('9', "chitest(  a table", MenuAction::Type("chitest(")),
+    item('0', "Type in a list", MenuAction::Sheet),
+];
+
+static CHANCE: &[MenuItem] = &[
+    item('1', "normcdf(  from, to", MenuAction::Type("normcdf(")),
+    item('2', "invnorm(  a chance", MenuAction::Type("invnorm(")),
+    item('3', "binompdf(  n, p, hits", MenuAction::Type("binompdf(")),
+    item('4', "binomcdf(  or fewer", MenuAction::Type("binomcdf(")),
+    item('5', "poissonpdf(  mean, k", MenuAction::Type("poissonpdf(")),
+    item('6', "poissoncdf(  or fewer", MenuAction::Type("poissoncdf(")),
+    item('7', "tcdf(  from, to, df", MenuAction::Type("tcdf(")),
+    item('8', "chicdf(  from, to, df", MenuAction::Type("chicdf(")),
+    item('9', "randint(  as in 1,6", MenuAction::Type("randint(")),
+    item('0', "randnorm(  mean, sd, n", MenuAction::Type("randnorm(")),
+];
+
 static MORE: &[MenuItem] = &[
     f('1', Func::Abs),
     f('2', Func::Floor),
@@ -197,7 +231,7 @@ mod tests {
 
     #[test]
     fn keys_are_unique_per_menu() {
-        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::Complex, MenuId::More] {
+        for m in [MenuId::Math, MenuId::Trig, MenuId::Algebra, MenuId::Grids, MenuId::Complex, MenuId::Stats, MenuId::Chance, MenuId::More] {
             let items = m.items();
             for (i, a) in items.iter().enumerate() {
                 assert!(!a.text().is_empty());
