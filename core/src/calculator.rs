@@ -15,6 +15,7 @@ use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
 use crate::graph::{can_plot, Graph, Slider};
 use crate::grid::Sheet;
+use crate::solid::Solid;
 use crate::stats::Data;
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
@@ -86,6 +87,8 @@ pub enum View {
     Plane(Plane),
     /// A list or pairs, drawn.
     Data(alloc::boxed::Box<Data>),
+    /// In space.
+    Solid(alloc::boxed::Box<Solid>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,12 +255,20 @@ impl Calculator {
     }
 
     /// Whether something moves without a key.
-    pub fn playing(&self) -> bool { matches!(&self.view, View::Graph(g) if g.playing()) }
+    pub fn playing(&self) -> bool {
+        match &self.view {
+            View::Graph(g) => g.playing(),
+            View::Solid(s) => s.spinning,
+            _ => false,
+        }
+    }
 
     /// The next moment of what moves.
     pub fn play(&mut self) {
-        if let View::Graph(g) = &mut self.view {
-            g.tick();
+        match &mut self.view {
+            View::Graph(g) => g.tick(),
+            View::Solid(s) => s.tick(),
+            _ => {}
         }
     }
 
@@ -404,11 +415,13 @@ impl Calculator {
             names: self.named().into_iter().map(|(n, v)| format!("{n}={v}")).collect(),
             graphs: match &self.view {
                 View::Graph(g) => g.lines(),
+                View::Solid(s) => alloc::vec![s.text.clone()],
                 _ => self.graphs.clone(),
             },
             sliders: match &self.view {
-                View::Graph(g) => g.sliders().iter().map(|s| (s.name.clone(), s.value)).collect(),
-                _ => self.sliders.iter().map(|s| (s.name.clone(), s.value)).collect(),
+                View::Solid(s) => pairs(&s.dials.all),
+                View::Graph(g) => pairs(&g.dials.all),
+                _ => pairs(&self.sliders),
             },
         }
     }
@@ -826,6 +839,19 @@ impl Calculator {
             }
             return;
         }
+        let line = if text.trim().is_empty() { self.graphs.last().cloned().unwrap_or_default() } else { text.clone() };
+        match Solid::read(&self.names, line.trim(), &self.sliders) {
+            Some(Ok(s)) => {
+                self.graphs = alloc::vec![s.text.clone()];
+                self.view = View::Solid(alloc::boxed::Box::new(s));
+                return;
+            }
+            Some(Err(e)) => {
+                self.error = Some(e.message());
+                return;
+            }
+            None => {}
+        }
         let mut lines = self.graphs.clone();
         if !text.trim().is_empty() {
             let line = String::from(text.trim());
@@ -960,6 +986,34 @@ impl Calculator {
                 _ if close => self.view = View::Sums,
                 _ => {}
             },
+            View::Solid(s) => match key {
+                Key::F(_) | Key::Backspace => {
+                    self.sliders = s.dials.all.clone();
+                    self.view = View::Sums;
+                }
+                Key::Left => s.turn(10, 0),
+                Key::Right => s.turn(-10, 0),
+                Key::Up => s.turn(0, 10),
+                Key::Down => s.turn(0, -10),
+                Key::Enter => s.dials.next(),
+                Key::Char(c) => match c.to_ascii_lowercase() {
+                    '+' | '=' => s.zoom(0.5),
+                    '-' => s.zoom(2.0),
+                    '[' | '<' | '(' => s.slide(-1.0),
+                    ']' | '>' | ')' => s.slide(1.0),
+                    ' ' | 'n' => s.next_look(),
+                    'p' => s.spinning = !s.spinning,
+                    't' => s.from_above(),
+                    'h' | 'm' => s.to_top(true),
+                    'l' => s.to_top(false),
+                    'v' => s.volume(),
+                    'a' => s.go(-1, 0),
+                    'd' => s.go(1, 0),
+                    'w' => s.go(0, 1),
+                    's' => s.go(0, -1),
+                    _ => {}
+                },
+            },
             View::Data(d) => match key {
                 Key::F(_) | Key::Backspace => self.view = View::Sums,
                 Key::Left => d.go(-1),
@@ -1034,7 +1088,7 @@ impl Calculator {
             View::Graph(g) => match key {
                 _ if close || key == Key::F(2) => {
                     self.graphs = g.lines();
-                    self.sliders = g.sliders().to_vec();
+                    self.sliders = g.dials.all.clone();
                     self.view = View::Sums;
                 }
                 Key::Left if g.table => {}
@@ -1051,7 +1105,7 @@ impl Calculator {
                 Key::Char('[' | '<' | '(') => g.slide(-1.0),
                 Key::Char(']' | '>' | ')') => g.slide(1.0),
                 Key::Char('k' | 'K') => {
-                    let all: Vec<String> = g.sliders().iter().map(|s| format!("{}={}", s.name, crate::format::format_exact(s.value))).collect();
+                    let all = g.dials.lines();
                     if all.is_empty() {
                         g.slide(0.0);
                     } else {
@@ -1288,6 +1342,8 @@ fn operand(v: f64) -> String {
 
 /// Characters that may be typed into an algebraic expression. Upper-case
 /// letters are commands; arrows and other symbols are ignored.
+fn pairs(all: &[Slider]) -> Vec<(String, f64)> { all.iter().map(|s| (s.name.clone(), s.value)).collect() }
+
 fn is_expression_char(c: char) -> bool {
     c.is_ascii_digit()
         || c.is_ascii_lowercase()

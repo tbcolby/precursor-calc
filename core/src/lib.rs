@@ -27,6 +27,7 @@ pub mod grid;
 pub mod menu;
 pub mod parser;
 pub mod rpn;
+pub mod solid;
 pub mod stats;
 pub mod units;
 

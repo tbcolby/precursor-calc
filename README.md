@@ -12,6 +12,7 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
 - **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
 - **Grids** (F3 `g` fills one in): `[1,2;3,4]`, exact. `det inv tr rref rank trace dot cross norm eig id`, powers, `a[2,1]` for one number. `D` shows each row operation.
+- **3D**: `sin(x)*cos(y)`, `z=x^2-y^2`, a curve such as `[cos(t),sin(t),t/9]`, or a surface in u and v such as a ring. Turn it with the arrows, see it lit, as a net or in layers, find the highest and lowest place, and the volume under it.
 - **Shapes**: `x^2+y^2=25`, `r=cos(5t)`, `[cos(t),sin(2t)]`, and shaded regions: `y>x^2-3`, `1<x^2+y^2<4`. Up to three at once, with the cross walking along any of them.
 - **Dials**: an unknown letter in a graph, as in `a*sin(b x)`, can be turned with `[` and `]`, or left to turn by itself with `P`. `K` keeps the values.
 - **Questions**: `x^2<4` answers `-2 < x < 2`. `3 ft < 1 m` is true. A comparison is worth 1 or 0, so `(x<0)*x^2` is a curve in pieces.
@@ -74,6 +75,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | F1 | Done: puts it in the line |
 | | `[` `]` / Enter / `P` / `K` | Turn a letter / the next letter / by itself / keep it |
 | | `Q` | Same scale both ways |
+| 3D | arrows / `+` `-` / `T` | Turn it / closer or wider / from above |
+| | `N` / `P` / W A S D | Lit, net or layers / spin / move the cross |
+| | `H` `L` / `V` | Highest and lowest / volume |
 | Data | ← → / ↑ ↓ | Walk along it / next picture or curve |
 | | `B` `S` `R` / `+` `-` `N` / `D` | Best fit, keep it, misses / bars, bell curve / every number |
 | Bits | Space, arrows | Flip, move |
@@ -120,6 +124,7 @@ core/src/expr.rs        what was typed, as a tree
 core/src/eval.rs        exact evaluation, names, units
 core/src/calculus.rs    solving, derivatives, areas
 core/src/complex.rs     numbers with an i, and all roots of a polynomial
+core/src/solid.rs       surfaces and curves in space
 core/src/stats.rs       lists, chance, tests and fits
 core/src/grid.rs        matrices and the grid editor
 core/src/graph.rs       curves and the places worth stopping at

@@ -66,6 +66,48 @@ pub struct Slider {
     pub value: f64,
 }
 
+/// The letters nobody has given a value, and which of them the keys turn.
+#[derive(Clone, Debug, Default)]
+pub struct Dials {
+    pub all: Vec<Slider>,
+    pub turn: usize,
+}
+
+impl Dials {
+    /// Each at 1, or where it was left.
+    pub fn new(letters: Vec<String>, set: &[Slider]) -> Result<Dials, CalcError> {
+        if letters.len() > 6 {
+            return Err(CalcError::Say(format!("Too many letters: {}", letters.join(", "))));
+        }
+        let all = letters.into_iter().map(|name| Slider { value: set.iter().find(|s| s.name == name).map_or(1.0, |s| s.value), name }).collect();
+        Ok(Dials { all, turn: 0 })
+    }
+
+    pub fn values(&self) -> Vec<f64> { self.all.iter().map(|s| s.value).collect() }
+
+    /// Turn the marked one by tenths.
+    pub fn slide(&mut self, tenths: f64) -> Result<(), &'static str> {
+        let s = self.all.get_mut(self.turn).ok_or("Use a letter, as in a*sin(x), to have something to turn")?;
+        s.value = ((s.value * 10.0 + tenths) * 1e6).round() / 1e7;
+        Ok(())
+    }
+
+    pub fn next(&mut self) { self.turn = (self.turn + 1) % self.all.len().max(1) }
+
+    pub fn text(&self) -> String { self.all.iter().enumerate().map(|(i, s)| if i == self.turn { format!("[{} = {}]", s.name, number(s.value)) } else { format!("{} = {}", s.name, number(s.value)) }).collect::<Vec<_>>().join("  ") }
+
+    /// To type: `a=1.3`, one for each.
+    pub fn lines(&self) -> Vec<String> { self.all.iter().map(|s| format!("{}={}", s.name, crate::format::format_exact(s.value))).collect() }
+}
+
+/// One letter is a letter in a graph, never a unit: 2t isn't two tonnes.
+pub fn letters_only(names: &Names, w: &str) -> Known {
+    match names.known(w) {
+        Known::No if w.len() == 1 => Known::Number,
+        k => k,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Window {
     pub left: f64,
@@ -96,9 +138,7 @@ pub struct Graph {
     said: String,
     /// Showing numbers instead of curves.
     pub table: bool,
-    sliders: Vec<Slider>,
-    /// The one the keys turn.
-    turn: usize,
+    pub dials: Dials,
     /// Turning by itself, and which way.
     play: Option<f64>,
 }
@@ -127,30 +167,23 @@ impl Graph {
     /// `r = …` or `[…, …]` in t, or a function's name. `set` is where sliders were.
     pub fn new(names: &Names, lines: &[String], set: &[Slider]) -> Result<Graph, CalcError> {
         let mut read_all = Vec::new();
-        let mut sliders: Vec<Slider> = Vec::new();
+        let mut letters: Vec<String> = Vec::new();
         for l in lines.iter().rev().take(MOST).rev() {
             let r = read(names, l)?;
-            for n in &r.letters {
-                if !sliders.iter().any(|s| s.name == *n) {
-                    let value = set.iter().find(|s| s.name == *n).map_or(1.0, |s| s.value);
-                    sliders.push(Slider { name: n.clone(), value });
-                }
-            }
+            r.letters.iter().for_each(|n| if !letters.contains(n) { letters.push(n.clone()) });
             read_all.push(r);
         }
         if read_all.is_empty() {
             return Err(CalcError::Domain("Type a formula with x in it first"));
         }
-        if sliders.len() > 6 {
-            return Err(CalcError::Say(format!("Too many letters: {}", sliders.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))));
-        }
+        let dials = Dials::new(letters, set)?;
         // A sine in degrees needs a wide view to be anything but a line.
         let turned = names.angle != AngleMode::Radians;
         let wide = turned && read_all.iter().any(|r| matches!(r.kind, Kind::Height) && r.angle);
         let mut curves = Vec::new();
         for r in read_all {
             let quick = |n: &Node, first: &[&str]| {
-                let all: Vec<&str> = first.iter().copied().chain(sliders.iter().map(|s| s.name.as_str())).collect();
+                let all: Vec<&str> = first.iter().copied().chain(dials.all.iter().map(|s| s.name.as_str())).collect();
                 Quick::of(names, n, &all, names.angle)
             };
             let open = match r.kind {
@@ -163,7 +196,7 @@ impl Graph {
                         AngleMode::Gradians => 400.0,
                     };
                     let (p, q) = (quick(&r.node, &["t"])?, quick(&up, &["t"])?);
-                    let now: Vec<f64> = core::iter::once(0.0).chain(sliders.iter().map(|s| s.value)).collect();
+                    let now: Vec<f64> = core::iter::once(0.0).chain(dials.values()).collect();
                     let at = |t: f64| {
                         let mut v = now.clone();
                         v[0] = t;
@@ -183,7 +216,7 @@ impl Graph {
         }
         let reach = if wide { 360.0 } else { 10.0 };
         let on = curves.len() - 1;
-        let mut g = Graph { curves, window: Window { left: -reach, right: reach, low: -10.0, high: 10.0 }, x: 0.0, t: 0.0, was: 0.0, on, area: Area::None, said: String::new(), table: false, sliders, turn: 0, play: None };
+        let mut g = Graph { curves, window: Window { left: -reach, right: reach, low: -10.0, high: 10.0 }, x: 0.0, t: 0.0, was: 0.0, on, area: Area::None, said: String::new(), table: false, dials, play: None };
         g.set();
         g.fit();
         Ok(g)
@@ -191,7 +224,7 @@ impl Graph {
 
     /// Put the sliders' values in.
     fn set(&mut self) {
-        let v: Vec<f64> = self.sliders.iter().map(|s| s.value).collect();
+        let v = self.dials.values();
         for c in &mut self.curves {
             c.shape = match &c.open {
                 Shape::Height(q) => Shape::Height(q.with(1, &v)),
@@ -207,19 +240,14 @@ impl Graph {
 
     pub fn on(&self) -> usize { self.on }
 
-    pub fn sliders(&self) -> &[Slider] { &self.sliders }
-
-    pub fn turning(&self) -> usize { self.turn }
-
     pub fn playing(&self) -> bool { self.play.is_some() }
 
     /// Turn the marked letter by tenths.
     pub fn slide(&mut self, tenths: f64) {
-        let Some(s) = self.sliders.get_mut(self.turn) else {
-            self.said = "Use a letter, as in a*sin(x), to have something to turn".into();
+        if let Err(e) = self.dials.slide(tenths) {
+            self.said = e.into();
             return;
-        };
-        s.value = ((s.value * 10.0 + tenths) * 1e6).round() / 1e7;
+        }
         self.said.clear();
         self.area = Area::None;
         self.set();
@@ -233,15 +261,13 @@ impl Graph {
     }
 
     pub fn next_slider(&mut self) {
-        if !self.sliders.is_empty() {
-            self.turn = (self.turn + 1) % self.sliders.len();
-        }
+        self.dials.next();
         self.said.clear();
     }
 
     pub fn toggle_play(&mut self) {
-        self.play = if self.play.is_some() || self.sliders.is_empty() { None } else { Some(1.0) };
-        if self.sliders.is_empty() {
+        self.play = if self.play.is_some() || self.dials.all.is_empty() { None } else { Some(1.0) };
+        if self.dials.all.is_empty() {
             self.slide(0.0);
         }
     }
@@ -249,7 +275,7 @@ impl Graph {
     /// A step of turning by itself, to 5 and back to -5.
     pub fn tick(&mut self) {
         if let Some(way) = self.play {
-            let v = self.sliders[self.turn].value;
+            let v = self.dials.all[self.dials.turn].value;
             let way = if v >= 5.0 { -1.0 } else if v <= -5.0 { 1.0 } else { way };
             self.play = Some(way);
             self.slide(way);
@@ -296,10 +322,10 @@ impl Graph {
 
     /// What happened last, or what the letters stand for.
     pub fn said(&self) -> String {
-        if !self.said.is_empty() || self.sliders.is_empty() {
+        if !self.said.is_empty() || self.dials.all.is_empty() {
             return self.said.clone();
         }
-        self.sliders.iter().enumerate().map(|(i, s)| if i == self.turn { format!("[{} = {}]", s.name, number(s.value)) } else { format!("{} = {}", s.name, number(s.value)) }).collect::<Vec<_>>().join("  ")
+        self.dials.text()
     }
 
     pub fn place(&self) -> String {
@@ -509,7 +535,7 @@ impl Graph {
             return;
         }
         if self.curves.len() == 1 {
-            if !self.sliders.is_empty() {
+            if !self.dials.all.is_empty() {
                 self.slide(-by as f64);
             }
             return;
@@ -757,7 +783,7 @@ fn outline(q: &Quick, w: Window) -> (Vec<[f64; 4]>, Vec<bool>) {
 }
 
 /// Whether this could be drawn.
-pub fn can_plot(names: &Names, line: &str) -> bool { Graph::new_check(names, line) }
+pub fn can_plot(names: &Names, line: &str) -> bool { Graph::new_check(names, line) || crate::solid::Solid::read(names, line, &[]).is_some_and(|r| r.is_ok_and(|s| s.dials.all.iter().all(|d| d.name.len() == 1))) }
 
 impl Graph {
     fn new_check(names: &Names, line: &str) -> bool {
@@ -791,7 +817,7 @@ struct Read {
 }
 
 /// `ax^2` is a times x^2, when nobody has said what `ax` is.
-fn apart(names: &Names, n: &Node) -> Result<Node, CalcError> {
+pub fn apart(names: &Names, n: &Node) -> Result<Node, CalcError> {
     let split = |w: &str| w.len() > 1 && w.len() < 4 && names.known(w) == Known::No && w.bytes().all(|b| b.is_ascii_lowercase()) && matches!(w.as_bytes()[w.len() - 1], b'x' | b'y' | b't');
     let product = |w: &str, last: Node| w[..w.len() - 1].chars().rev().fold(last, |r, c| Node::Bin(Op::Mul, alloc::boxed::Box::new(Node::Name(c.into())), alloc::boxed::Box::new(r)));
     let end = |w: &str| Node::Name(w[w.len() - 1..].into());
@@ -815,11 +841,7 @@ fn read(names: &Names, line: &str) -> Result<Read, CalcError> {
     let whole = names.functions.iter().find(|f| f.name == line.trim());
     let parsed = match whole {
         Some(f) if f.params.len() == 1 => Line::Sum(Node::Call(f.name.clone(), alloc::vec![Node::Name("x".into())])),
-        // One letter is a letter here, never a unit: 2t isn't two tonnes.
-        _ => crate::expr::parse(line, &|w| match names.known(w) {
-            Known::No if w.len() == 1 => Known::Number,
-            k => k,
-        })?,
+        _ => crate::expr::parse(line, &|w| letters_only(names, w))?,
     };
     let times = |r: &Node, f: Func| Node::Bin(Op::Mul, alloc::boxed::Box::new(r.clone()), alloc::boxed::Box::new(Node::Fun(f, alloc::boxed::Box::new(Node::Name("t".into())))));
     let mut text = None;
@@ -1002,7 +1024,7 @@ mod tests {
         let mut n = Names::default();
         n.enter("f(x)=x^2").unwrap();
         n.enter("a=3").unwrap();
-        for (l, yes) in [("x^2", true), ("a x", true), ("f", true), ("f(x)+1", true), ("y=2x", true), ("x^2=2", true), ("2+2", false), ("x*b", true), ("x+foo", false), ("r=2t", true), ("2x+3y<6", true), ("x+y", false), ("ncr(x,2)", false), ("", false)] {
+        for (l, yes) in [("x^2", true), ("a x", true), ("f", true), ("f(x)+1", true), ("y=2x", true), ("x^2=2", true), ("2+2", false), ("x*b", true), ("x+foo", false), ("r=2t", true), ("2x+3y<6", true), ("x+y", true), ("ncr(x,2)", false), ("", false)] {
             assert_eq!(can_plot(&n, l), yes, "{l}");
         }
         assert_eq!(step(20.0), 2.0);
@@ -1058,7 +1080,7 @@ mod tests {
     #[test]
     fn letters_turn_into_sliders() {
         let mut g = graph(&["ax^2+bx+c"], RAD);
-        assert_eq!(g.sliders().iter().map(|s| s.name.as_str()).collect::<String>(), "abc");
+        assert_eq!(g.dials.all.iter().map(|s| s.name.as_str()).collect::<String>(), "abc");
         assert_eq!(g.y(), 1.0);
         g.next_slider();
         g.next_slider();
@@ -1069,7 +1091,7 @@ mod tests {
         g.toggle_play();
         for _ in 0..500 {
             g.tick();
-            assert!((-5.0..=5.0).contains(&g.sliders()[2].value));
+            assert!((-5.0..=5.0).contains(&g.dials.all[2].value));
         }
     }
 }

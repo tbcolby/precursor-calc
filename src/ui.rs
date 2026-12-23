@@ -6,6 +6,7 @@ use calc_core::bits::Bits;
 use calc_core::calculator::{Plane, Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::grid::{Grid, Sheet};
+use calc_core::solid::{Look, Solid};
 use calc_core::stats::{brief, range, Data};
 use calc_core::functions::NumberBase;
 use calc_core::{Calculator, Mode};
@@ -180,7 +181,7 @@ fn draw_tape(screen: &Screen, calc: &Calculator, top: isize, floor: isize) {
 fn draw_graph(screen: &Screen, g: &Graph) {
     let w = screen.size().x;
     let top = screen.header(&g.title());
-    let bottom = screen.footer(match (g.table, g.sliders().is_empty(), g.curves()[g.on()].is_height()) {
+    let bottom = screen.footer(match (g.table, g.dials.all.is_empty(), g.curves()[g.on()].is_height()) {
         (true, ..) => "↑↓ move  T graph  F4 back",
         (_, false, _) => "[ ] turn it  Enter next letter  P play  K keep  F4",
         (_, _, true) => "←→ ↑↓ + -  R root  M peak  X meet  A area  S slope  T table",
@@ -425,6 +426,44 @@ fn draw_sheet(screen: &Screen, s: &Sheet) {
     }
     let place = format!("{},{}   {}_", r + 1, c + 1, s.cells[s.at]);
     screen.text_in(Point::new(MARGIN + 2, floor + 4), Point::new(w - MARGIN, floor + 4 + regular), GlyphStyle::Bold, &place);
+}
+
+/// A surface or a curve in space.
+fn draw_solid(screen: &Screen, s: &Solid) {
+    let w = screen.size().x;
+    let look = match s.look {
+        _ if s.is_curve() => "",
+        Look::Light => "   lit",
+        Look::Net => "   net",
+        Look::Bands => "   layers",
+    };
+    let top = screen.header(&format!("{}{look}", calc_core::format::ellipsize(&s.text, 30)));
+    let bottom = screen.footer(match (s.dials.all.is_empty(), s.is_height()) {
+        (false, _) => "arrows turn  [ ] dial  Enter next  N look  P spin  F4",
+        (_, true) => "arrows turn  N look  P spin  WASD  H L high low  V  T  F4",
+        _ => "arrows turn it  + -  N look  P spin  T top  F4 back",
+    });
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let floor = bottom - regular - small - 6;
+    let whole = |y: isize, style, text: &str| screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + screen.line_height(style)), style, text);
+    whole(floor + 3, GlyphStyle::Bold, &s.place());
+    whole(floor + 3 + regular, GlyphStyle::Small, &s.said());
+    let (wide, high) = (COLUMNS, (floor - top - 2) as usize);
+    let left = (w - wide as isize) / 2;
+    let at = |x: i32, y: i32| Point::new(left + x as isize, top + 1 + y as isize);
+    let (cross, ends) = s.marks(wide, high);
+    for (x, y, name) in ends {
+        if (10..wide as i32 - 10).contains(&x) && (8..high as i32 - 10).contains(&y) {
+            screen.text_in(at(x - 4, y - 7), at(x + 10, y + 8), GlyphStyle::Small, name);
+        }
+    }
+    let picture = s.picture(wide, high);
+    screen.fill_rects(picture.runs().map(|(y, a, b)| (at(a as i32, y as i32), at(b as i32, y as i32))), PixelColor::Dark);
+    if let Some((x, y)) = cross.filter(|c| (6..wide as i32 - 6).contains(&c.0) && (6..high as i32 - 6).contains(&c.1)) {
+        screen.fill_rects([(at(x - 5, y - 5), at(x + 5, y + 5))], PixelColor::Light);
+        screen.frame(at(x - 5, y - 5), at(x + 5, y + 5), 2);
+        screen.fill_rects([(at(x - 1, y - 1), at(x + 1, y + 1))], PixelColor::Dark);
+    }
 }
 
 /// A list as bars, a box or a line; pairs as points with the curve that fits.
@@ -699,6 +738,10 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Solid(s) => {
+            draw_solid(screen, s);
             return screen.flush();
         }
         View::Data(d) => {

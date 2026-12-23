@@ -568,7 +568,7 @@ fn random_keys_on_every_screen() {
     let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 7];
+    let mut seen = [0; 8];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
@@ -579,17 +579,17 @@ fn random_keys_on_every_screen() {
                 c.on_key(Key::F(4));
             }
             press(&mut c, "CC");
-            if i % 3000 == 0 {
+            if i % 3300 == 0 {
                 c.on_key(Key::F(3));
                 press(&mut c, "g");
             } else {
-                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)", "x^2+y^2<=9", "r=a*cos(3t)", "[cos(t),sin(b t)]"][i / 300 % 9]);
+                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)", "x^2+y^2<=9", "r=a*cos(3t)", "[cos(t),sin(b t)]", "x^2-a*y^2"][i / 300 % 10]);
                 c.on_key(Key::F(2));
             }
         }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         c.on_key(all[(seed >> 33) as usize % all.len()]);
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6 }] += 1;
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6, View::Solid(_) => 7 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
