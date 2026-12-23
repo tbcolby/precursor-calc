@@ -135,7 +135,23 @@ fn names_and_functions_of_your_own() {
     assert_eq!(ask(&["k=2", "k(k+1)"]), "6");
     // Round in circles: a function that comes to call itself.
     assert_eq!(ask(&["f(x)=x", "g(x)=f(x)", "f(x)=g(x)", "f(1)"]), "! That goes round in circles");
-    assert_eq!(ask(&["f(x)=x", "g(x)=f(x)", "f(x)=g(x)", "solve(f(x)=1)"]), "! That goes round in circles");
+    assert_eq!(ask(&["f(x)=x", "g(x)=f(x)", "f(x)=g(x)", "solve(f(x)=1)"]), "! A function that calls itself can't be followed as x changes");
+    // One that comes to an end.
+    for (l, q, a) in [
+        ("f(n)=when(n<2,1,n*f(n-1))", "f(30)", "265252859812191058636308480000000"),
+        ("fib(n)=when(n<2,n,fib(n-1)+fib(n-2))", "fib(50)", "12586269025"),
+        ("fib(n)=when(n<2,n,fib(n-1)+fib(n-2))", "fib(1000)-fib(999)-fib(998)", "0"),
+        ("g(a,b)=when(b=0,a,g(b,mod(a,b)))", "g(1071,462)", "21"),
+        ("c(n)=when(n=1,0,mod(n,2)=0,1+c(n/2),1+c(3n+1))", "c(6)", "8"),
+        ("h(n)=when(n=0,0,n-h(h(n-1)))", "h(100)", "62"),
+        ("f(n)=f(n+1)", "f(1)", "! That goes round in circles"),
+        ("a(m,n)=when(m=0,n+1,n=0,a(m-1,1),a(m-1,a(m,n-1)))", "a(2,3)", "9"),
+        ("f(n)=when(n=0,0,randint(1,6)*0+f(n-1))", "f(5)", "0"),
+    ] {
+        let got = ask(&[l, q]);
+        assert!(got == a || (a.len() > 20 && got.starts_with("2.65252859812")), "{l} {q}: {got}");
+    }
+    table(&[("when(3>2,1,1/0)", "1"), ("when(1=2,5,2=2,6,7)", "6"), ("when(1,2)", "! As in when(x<0,-x,x)"), ("1<2 and 2<3", "true"), ("1<2 and 3<2 or 4<5", "true"), ("sum(prime(k),k,1,100)", "25"), ("rand()<1", "true")]);
 }
 
 #[test]

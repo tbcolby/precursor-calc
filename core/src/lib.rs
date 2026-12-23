@@ -6,6 +6,7 @@
 //!   postfix `!` and implicit multiplication.
 //! * [`rpn`]: four-level stack with HP-style stack lift.
 //! * [`format`]: display formatting (12 significant digits, bases).
+//! * [`program`]: programs written and run on the device.
 //! * [`menu`]: the F1-F3 menus.
 //! * [`calculator`]: the key-driven controller and its saved state.
 
@@ -27,6 +28,7 @@ pub mod graph;
 pub mod grid;
 pub mod menu;
 pub mod parser;
+pub mod program;
 pub mod rpn;
 pub mod solid;
 pub mod stats;

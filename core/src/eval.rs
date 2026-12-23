@@ -316,6 +316,20 @@ pub struct Own {
     pub body: Node,
 }
 
+/// Calls of the user's functions for one answer.
+const MOST_CALLS: u32 = 20_000;
+/// Answers a function that calls itself can look back at.
+const REMEMBERED: usize = 256;
+const ROUND: CalcError = CalcError::Domain("That goes round in circles");
+
+/// What a function that calls itself has already worked out, for one answer.
+#[derive(Clone, Debug, Default)]
+pub struct Memo {
+    calls: u32,
+    on: bool,
+    seen: alloc::collections::VecDeque<(String, Vec<Value>, Value)>,
+}
+
 /// Everything that a name can stand for.
 #[derive(Clone, Debug)]
 pub struct Names {
@@ -325,10 +339,11 @@ pub struct Names {
     pub angle: AngleMode,
     /// Where the dice are. Set it from something nobody can guess.
     pub dice: core::cell::Cell<u64>,
+    pub memo: core::cell::RefCell<Memo>,
 }
 
 impl Default for Names {
-    fn default() -> Self { Names { ans: Value::from(Rat::zero()), numbers: Vec::new(), functions: Vec::new(), angle: AngleMode::Degrees, dice: core::cell::Cell::new(1) } }
+    fn default() -> Self { Names { ans: Value::from(Rat::zero()), numbers: Vec::new(), functions: Vec::new(), angle: AngleMode::Degrees, dice: core::cell::Cell::new(1), memo: Default::default() } }
 }
 
 /// One answer: as written by hand, and as a rounded number.
@@ -682,19 +697,104 @@ impl Names {
         Ok((v, steps))
     }
 
+    /// Whether working out `name` comes to a call that `is` what we look for.
+    pub fn reaches(&self, name: &str, is: &dyn Fn(&str) -> bool) -> bool {
+        fn calls(n: &Node, out: &mut Vec<String>) {
+            if let Node::Call(c, _) = n {
+                if !out.contains(c) {
+                    out.push(c.clone());
+                }
+            }
+            n.parts().iter().for_each(|p| calls(p, out));
+        }
+        let mut all = Vec::new();
+        let body = |n: &str| self.functions.iter().find(|f| f.name == n).map(|f| &f.body);
+        if let Some(b) = body(name) {
+            calls(b, &mut all);
+        }
+        let mut i = 0;
+        while i < all.len() {
+            if is(&all[i]) {
+                return true;
+            }
+            if let Some(b) = body(&all[i]) {
+                calls(b, &mut all);
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn calls_itself(&self, name: &str) -> bool { self.reaches(name, &|n| n == name) }
+
+    /// One of the user's functions, looked up if it was worked out a moment ago.
+    fn own(&self, f: &Own, given: Vec<Value>, depth: usize) -> Result<Value, CalcError> {
+        let on = {
+            let mut m = self.memo.borrow_mut();
+            m.calls += 1;
+            if m.calls > MOST_CALLS {
+                return Err(CalcError::Say("That takes too many steps".into()));
+            }
+            if let Some(s) = m.seen.iter().rev().find(|s| m.on && s.1 == given && s.0 == f.name) {
+                return Ok(s.2.clone());
+            }
+            m.on
+        };
+        let inner: Vec<(String, Value)> = f.params.iter().cloned().zip(given.iter().cloned()).collect();
+        let v = self.eval(&f.body, &inner, depth + 1)?;
+        if on {
+            let mut m = self.memo.borrow_mut();
+            if m.seen.len() >= REMEMBERED {
+                m.seen.pop_front();
+            }
+            m.seen.push_back((f.name.clone(), given, v.clone()));
+        }
+        Ok(v)
+    }
+
     fn call(&self, name: &str, args: &[Node], local: &[(String, Value)], depth: usize) -> Result<Value, CalcError> {
         if let Some(f) = self.functions.iter().find(|f| f.name == name) {
             if depth >= DEEPEST {
-                return Err(CalcError::Domain("That goes round in circles"));
+                return Err(ROUND);
             }
             if f.params.len() != args.len() {
                 return Err(CalcError::Say(format!("{name} takes {}", f.params.join(", "))));
             }
-            let mut inner = Vec::with_capacity(args.len());
-            for (p, a) in f.params.iter().zip(args) {
-                inner.push((p.clone(), self.eval(a, local, depth)?));
+            let given = args.iter().map(|a| self.eval(a, local, depth)).collect::<Result<Vec<_>, _>>()?;
+            if depth > 0 {
+                return self.own(f, given, depth);
             }
-            return self.eval(&f.body, &inner, depth + 1);
+            let on = self.reaches(name, &|n| n == name) && !self.reaches(name, &|n| n.starts_with("rand"));
+            *self.memo.borrow_mut() = Memo { on, ..Memo::default() };
+            let out = match (self.own(f, given.clone(), 0), &given[..]) {
+                // Too far down in one go: from the bottom up, each a step from the last.
+                (Err(e), [Value { num: Num::Exact(n), .. }]) if on && e == ROUND && n.is_whole() => match n.to_i64().filter(|n| (1..=1000).contains(n)) {
+                    Some(most) => {
+                        for k in 0..most {
+                            if let Err(e @ CalcError::Say(_)) = self.own(f, alloc::vec![Value::from(Rat::from(k))], 0) {
+                                return Err(e);
+                            }
+                        }
+                        self.own(f, given, 0)
+                    }
+                    None => Err(e),
+                },
+                (out, _) => out,
+            };
+            self.memo.borrow_mut().seen.clear();
+            return out;
+        }
+        if name == "when" {
+            // Only the one that counts is worked out, or nothing could ever call itself.
+            if args.len() < 3 || args.len() % 2 == 0 {
+                return Err(CalcError::Domain("As in when(x<0,-x,x)"));
+            }
+            for pair in args.chunks(2) {
+                let [test, then] = pair else { return self.eval(&pair[0], local, depth) };
+                if plain(self.eval(test, local, depth)?)?.size() != 0.0 {
+                    return self.eval(then, local, depth);
+                }
+            }
         }
         let go = |i: usize| -> Result<Value, CalcError> { self.eval(args.get(i).ok_or(CalcError::Domain("Something is missing in the brackets"))?, local, depth) };
         let grid = |i: usize| -> Result<Grid, CalcError> { plain(go(i)?)?.grid().cloned().ok_or(CalcError::Domain("That needs a grid, as in [1,2;3,4]")) };
@@ -788,7 +888,16 @@ impl Names {
                 }
             }
             "pick" => {
-                let g = grid(0)?;
+                // Where it stands, without copying all of it.
+                let here = if let Some(Node::Name(n)) = args.first() { local.iter().rev().find(|l| l.0 == *n).map(|l| &l.1).or_else(|| self.number(n)).and_then(|v| v.num.grid()) } else { None };
+                let made;
+                let g = match here {
+                    Some(g) => g,
+                    None => {
+                        made = grid(0)?;
+                        &made
+                    }
+                };
                 let at = |i: usize, most: usize| -> Result<usize, CalcError> { whole(go(i)?)?.to_i64().filter(|k| (1..=most as i64).contains(k)).map(|k| k as usize - 1).ok_or(CalcError::Domain("There is nothing at that place")) };
                 let i = match args.len() {
                     // One number: along the list, or a whole row.
@@ -947,7 +1056,12 @@ impl Names {
                 };
                 calculus::at_point(self, name, node, &x, args.len(), &|i| plain(go(i)?))
             }
-            "solve" | "factor" | "prime" | "expand" | "apart" | "simplify" | "taylor" | "limit" => Err(CalcError::Domain("That has to stand on its own")),
+            "prime" => {
+                let n = whole(go(0)?)?;
+                let v = n.top().to_u64().ok_or(CalcError::Domain("Too big to be sure"))?;
+                Ok(Value::from(Rat::from((!n.is_negative() && is_prime(v)) as i64)))
+            }
+            "solve" | "factor" | "expand" | "apart" | "simplify" | "taylor" | "limit" => Err(CalcError::Domain("That has to stand on its own")),
             _ if crate::expr::CALLS.contains(&name) => Err(CalcError::Syntax),
             _ => Err(CalcError::Unknown(name.into())),
         }

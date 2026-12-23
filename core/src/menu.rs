@@ -83,6 +83,8 @@ pub enum MenuAction {
     Bits,
     /// A grid to fill in.
     Sheet,
+    /// Programs: those that are here, and new ones.
+    Programs,
     /// The names that stand for something.
     Names,
     ForgetNames,
@@ -165,6 +167,7 @@ static CALCULUS: &[MenuItem] = &[
     item('5', "taylor(  as in cos(x),6", MenuAction::Type("taylor(")),
     item('6', "sum(  as in sum(k^2,k,1,9)", MenuAction::Type("sum(")),
     item('7', "prod(  the same, multiplied", MenuAction::Type("prod(")),
+    item('8', "when(  as in x<0,-x,x", MenuAction::Type("when(")),
 ];
 
 static GRIDS: &[MenuItem] = &[
@@ -234,6 +237,7 @@ static MORE: &[MenuItem] = &[
     item('d', "All about the answer", MenuAction::Details),
     item('p', "Bits of the answer", MenuAction::Bits),
     item('g', "Grid of numbers", MenuAction::Sheet),
+    item('r', "Programs", MenuAction::Programs),
     item('n', "Names you have given", MenuAction::Names),
     item('f', "Forget those names", MenuAction::ForgetNames),
     item('w', "Overwrite unreadable save", MenuAction::OverwriteSaved),

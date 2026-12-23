@@ -43,6 +43,10 @@ pub fn expand_all(names: &Names, node: &Node, keep: &[&str], depth: usize) -> Re
                 if f.params.len() != args.len() {
                     return Err(CalcError::Say(format!("{name} takes {}", f.params.join(", "))));
                 }
+                if names.calls_itself(name) {
+                    // It would never be written out in full.
+                    return if keep.iter().any(|x| node.has(x)) { Err(CalcError::Domain("A function that calls itself can't be followed as x changes")) } else { settled(node) };
+                }
                 let args = args.iter().map(|a| expand_all(names, a, keep, depth)).collect::<Result<Vec<_>, _>>()?;
                 return expand_all(names, &put_in(&f.body, &f.params, &args)?, keep, depth + 1);
             }
@@ -81,6 +85,8 @@ enum Fast {
     Compare(Compare, Box<Fast>, Box<Fast>),
     /// A chance, such as `normpdf`.
     Chance(&'static str, Vec<Fast>),
+    /// A question and what follows, over and over, and what is left.
+    When(Vec<Fast>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +126,7 @@ impl Quick {
                     ("and", [a, b]) => Fast::Two(Pair::And, go(a)?, go(b)?),
                     ("or", [a, b]) => Fast::Two(Pair::Or, go(a)?, go(b)?),
                     ("xor", [a, b]) => Fast::Two(Pair::Xor, go(a)?, go(b)?),
+                    ("when", all) if all.len() % 2 == 1 => Fast::When(all.iter().map(|n| ready(n, unknown)).collect::<Result<_, _>>()?),
                     (name, all) => match stats::CHANCES.iter().find(|c| **c == name) {
                         Some(c) => Fast::Chance(c, all.iter().map(|n| ready(n, unknown)).collect::<Result<_, _>>()?),
                         None => return Err(CalcError::Domain("That can't be followed as x changes")),
@@ -150,6 +157,7 @@ impl Quick {
                 Fast::Two(p, a, b) => Fast::Two(*p, go(a), go(b)),
                 Fast::Compare(c, a, b) => Fast::Compare(*c, go(a), go(b)),
                 Fast::Chance(c, all) => Fast::Chance(c, all.iter().map(|a| put(a, from, v)).collect()),
+                Fast::When(all) => Fast::When(all.iter().map(|a| put(a, from, v)).collect()),
             }
         }
         Quick { node: put(&self.node, from, values).settle(self.angle), angle: self.angle }
@@ -169,12 +177,13 @@ impl Fast {
             Fast::Compare(c, a, b) => Fast::Compare(c, go(a), go(b)),
             Fast::Two(p, a, b) => Fast::Two(p, go(a), go(b)),
             Fast::Chance(c, all) => Fast::Chance(c, all.into_iter().map(|a| a.settle(angle)).collect()),
+            Fast::When(all) => Fast::When(all.into_iter().map(|a| a.settle(angle)).collect()),
             n => return n,
         };
         let fixed = match &n {
             Fast::Neg(a) | Fast::Fun(_, a) => a.is_fixed(),
             Fast::Bin(_, a, b) | Fast::Two(_, a, b) | Fast::Compare(_, a, b) => a.is_fixed() && b.is_fixed(),
-            Fast::Chance(_, all) => all.iter().all(Fast::is_fixed),
+            Fast::Chance(_, all) | Fast::When(all) => all.iter().all(Fast::is_fixed),
             _ => false,
         };
         if fixed { Fast::Is(n.run(&[], angle)) } else { n }
@@ -205,6 +214,16 @@ impl Fast {
                 }
                 v.iter_mut().zip(all).for_each(|(v, a)| *v = a.run(x, angle));
                 stats::chance(name, &v[..all.len()]).and_then(Result::ok).unwrap_or(f64::NAN)
+            }
+            Fast::When(all) => {
+                for pair in all.chunks(2) {
+                    let [test, then] = pair else { return pair[0].run(x, angle) };
+                    let t = test.run(x, angle);
+                    if t.is_nan() || t != 0.0 {
+                        return if t.is_nan() { t } else { then.run(x, angle) };
+                    }
+                }
+                f64::NAN
             }
             Fast::Two(which, a, b) => {
                 let (p, q) = (a.run(x, angle), b.run(x, angle));

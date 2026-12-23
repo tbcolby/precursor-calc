@@ -101,7 +101,7 @@ pub enum Known {
 
 /// Functions of more than one number, or of a whole expression.
 pub const CALLS: &[&str] =
-    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "expand", "apart", "simplify", "taylor", "limit", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis", "mean", "median", "mode", "sd", "sdp", "var", "varp", "quart", "count", "sort", "corr", "rand", "randint", "randnorm", "ttest", "chitest", "tint"];
+    &["solve", "diff", "int", "sum", "prod", "gcd", "lcm", "min", "max", "ncr", "npr", "mod", "root", "logb", "factor", "expand", "apart", "simplify", "taylor", "limit", "prime", "and", "or", "xor", "det", "inv", "tr", "rref", "rank", "id", "trace", "dot", "cross", "norm", "eig", "pick", "re", "im", "conj", "arg", "cis", "mean", "median", "mode", "sd", "sdp", "var", "varp", "quart", "count", "sort", "corr", "rand", "randint", "randnorm", "ttest", "chitest", "tint", "when"];
 
 /// Names that can't be given to something else.
 pub fn reserved(name: &str) -> bool {
@@ -229,6 +229,8 @@ struct Parser<'a> {
     known: &'a dyn Fn(&str) -> Known,
     /// The names between the brackets of a function that is being defined.
     params: Vec<String>,
+    /// The function that is being defined, which may call itself.
+    own: String,
     /// There is an `=`: `2n=4` is about n, not newtons.
     equation: bool,
     depth: usize,
@@ -252,7 +254,13 @@ impl Parser<'_> {
         yes
     }
 
-    fn known(&self, w: &str) -> Known { if self.params.iter().any(|p| p == w) { Known::Number } else { (self.known)(w) } }
+    fn known(&self, w: &str) -> Known {
+        match w {
+            _ if self.params.iter().any(|p| p == w) => Known::Number,
+            _ if self.own == w => Known::Function,
+            _ => (self.known)(w),
+        }
+    }
 
     /// The unit at `ahead`, if that is what the word there means.
     fn unit_at(&self, ahead: usize) -> Option<Unit> {
@@ -317,6 +325,17 @@ impl Parser<'_> {
 
     /// A sum, or sums set against each other: `1 < x < 5` is both at once.
     fn expr(&mut self) -> Result<Node, CalcError> {
+        let mut v = self.compared()?;
+        while let Some(w @ ("and" | "or")) = self.word(0) {
+            // x>1 and x<5
+            let w = String::from(w);
+            self.pos += 1;
+            v = Node::Call(w, alloc::vec![v, self.compared()?]);
+        }
+        Ok(v)
+    }
+
+    fn compared(&mut self) -> Result<Node, CalcError> {
         let mut last = self.added()?;
         let mut all: Option<Node> = None;
         while let Some(&Tok::Compare(c)) = self.peek() {
@@ -344,7 +363,7 @@ impl Parser<'_> {
     fn starts_operand(&self) -> bool {
         match self.peek() {
             Some(Tok::Num(_) | Tok::Real(_) | Tok::Open | Tok::OpenGrid) => true,
-            Some(Tok::Word(w, _)) => !matches!(w.as_str(), "in" | "to" | "as" | "of"),
+            Some(Tok::Word(w, _)) => !matches!(w.as_str(), "in" | "to" | "as" | "of" | "and" | "or"),
             _ => false,
         }
     }
@@ -414,6 +433,9 @@ impl Parser<'_> {
 
     fn arguments(&mut self) -> Result<Vec<Node>, CalcError> {
         let mut out = Vec::new();
+        if self.eat(&Tok::Close) {
+            return Ok(out); // rand()
+        }
         self.deeper()?;
         loop {
             let a = self.expr()?;
@@ -493,7 +515,16 @@ impl Parser<'_> {
         let open = self.peek() == Some(&Tok::Open);
         if open && (known == Known::Function || w.len() > 1) {
             self.pos += 1;
-            return Ok(Node::Call(w, self.arguments()?));
+            let mut args = self.arguments()?;
+            if w == "when" {
+                // when(x=0,…) asks. There is nothing to solve here.
+                for a in args.iter_mut().step_by(2) {
+                    if let Node::Equal(p, q) = a {
+                        *a = Node::Compare(Compare::Same, p.clone(), q.clone());
+                    }
+                }
+            }
+            return Ok(Node::Call(w, args));
         }
         // "sin30" is sin 30. Not for names that also exist with digits
         // (log28: log2 of 8, or log of 28?).
@@ -552,13 +583,14 @@ pub fn parse(input: &str, known: &dyn Fn(&str) -> Known) -> Result<Line, CalcErr
         return Err(CalcError::Syntax);
     }
     let equation = toks.contains(&Tok::Equal);
-    let mut p = Parser { toks, pos: 0, known, params: Vec::new(), equation, depth: 0 };
+    let mut p = Parser { toks, pos: 0, known, params: Vec::new(), own: String::new(), equation, depth: 0 };
     let line = if let Some((name, params, at)) = p.definition() {
         if params.iter().any(|p| p != "i" && reserved(p)) {
             return Err(CalcError::Domain("That name is taken"));
         }
         p.pos = at;
         p.params = params.clone();
+        p.own = name.clone();
         Line::Function(name, params, p.expr()?)
     } else if let (Some(Tok::Word(name, _)), Some(Tok::Equal), true) = (p.toks.first().cloned(), p.toks.get(1), p.toks.iter().filter(|t| **t == Tok::Equal).count() == 1) {
         if reserved(&name) {

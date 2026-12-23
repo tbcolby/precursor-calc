@@ -20,11 +20,13 @@ use crate::solid::Solid;
 use crate::stats::Data;
 use crate::menu::{MenuAction, MenuId};
 use crate::parser;
+use crate::program::{Desk, Machine, Pad, Run, State, LONGEST, SAMPLES, WORDS};
 use crate::rpn::RpnStack;
 
 /// Bump when [`Saved`] changes incompatibly.
 /// 2: names, functions, graphs, and answers in words. A version 1 record still loads.
-pub const STATE_VERSION: u32 = 2;
+/// 3: programs. Only written when there are any, so that an older app can't lose them.
+pub const STATE_VERSION: u32 = 3;
 /// Longest algebraic input, in characters.
 pub const MAX_INPUT: usize = 200;
 /// History entries kept in memory.
@@ -90,6 +92,8 @@ pub enum View {
     Data(alloc::boxed::Box<Data>),
     /// In space.
     Solid(alloc::boxed::Box<Solid>),
+    /// Programs: the list, one being written, or one running.
+    Programs(Desk),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,12 +145,34 @@ pub struct Saved {
     /// Where the letters in them were turned to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sliders: Vec<(String, f64)>,
+    /// The user's own programs, whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
     /// Written by a newer app; don't overwrite it.
     NewerVersion(u32),
+}
+
+/// Programs of the user's own that are kept.
+const PROGRAMS: usize = 40;
+
+/// Put a program among the others: where it was, or first. An empty one, or one that came with the app, isn't kept.
+fn keep(all: &mut Vec<String>, p: &Pad) -> Option<usize> {
+    let source = p.source();
+    match p.which {
+        Some(i) if i < all.len() => {
+            all[i] = source;
+            Some(i)
+        }
+        _ if matches!(source.trim(), "" | "#") || SAMPLES.contains(&source.as_str()) || all.len() >= PROGRAMS => None,
+        _ => {
+            all.insert(0, source);
+            Some(0)
+        }
+    }
 }
 
 /// Whether the rounded answer is that of the full one. Reading a number back
@@ -163,6 +189,9 @@ pub struct Calculator {
     graphs: Vec<String>,
     /// Where the letters in them were turned to.
     sliders: Vec<Slider>,
+    programs: Vec<String>,
+    /// A line that was taken out of a program.
+    held: String,
     view: View,
     /// What the last line came to, when that is more than a number.
     last: Option<Answer>,
@@ -191,6 +220,8 @@ impl Calculator {
             names: Names::default(),
             graphs: Vec::new(),
             sliders: Vec::new(),
+            programs: Vec::new(),
+            held: String::new(),
             view: View::Sums,
             last: None,
             input: String::new(),
@@ -260,15 +291,20 @@ impl Calculator {
         match &self.view {
             View::Graph(g) => g.playing(),
             View::Solid(s) => s.spinning,
+            View::Programs(Desk::Run(r)) => r.machine.running(),
             _ => false,
         }
     }
+
+    /// How long a moment is while something moves, in ms.
+    pub fn moment(&self) -> usize { if matches!(self.view, View::Programs(_)) { crate::program::MOMENT as usize } else { 160 } }
 
     /// The next moment of what moves.
     pub fn play(&mut self) {
         match &mut self.view {
             View::Graph(g) => g.tick(),
             View::Solid(s) => s.tick(),
+            View::Programs(Desk::Run(r)) => r.machine.tick(),
             _ => {}
         }
     }
@@ -323,6 +359,9 @@ impl Calculator {
         }
         let text = self.prepared();
         // These can take a while: not on every key.
+        if self.names.functions.iter().any(|f| text.contains(f.name.as_str()) && self.names.calls_itself(&f.name)) {
+            return None;
+        }
         if ["solve", "int(", "sum(", "prod(", "prime", "factor", "diff", "expand", "apart", "simplify", "taylor", "limit"].iter().any(|w| text.contains(w)) {
             return None;
         }
@@ -403,7 +442,7 @@ impl Calculator {
     pub fn to_saved(&self) -> Saved {
         let start = self.history.len().saturating_sub(HISTORY_SAVED);
         Saved {
-            version: STATE_VERSION,
+            version: if self.kept().is_empty() { 2 } else { STATE_VERSION },
             mode: if self.mode == Mode::Rpn { 1 } else { 0 },
             angle_mode: self.names.angle.to_u8(),
             number_base: self.base.to_u8(),
@@ -424,6 +463,7 @@ impl Calculator {
                 View::Graph(g) => pairs(&g.dials.all),
                 _ => pairs(&self.sliders),
             },
+            programs: self.kept(),
         }
     }
 
@@ -453,6 +493,7 @@ impl Calculator {
         }
         self.graphs = s.graphs;
         self.sliders = s.sliders.into_iter().filter(|s| s.1.is_finite()).take(12).map(|(name, value)| Slider { name, value }).collect();
+        self.programs = s.programs.into_iter().filter(|p| p.len() <= 2 * LONGEST).take(PROGRAMS).collect();
         self.base = NumberBase::from_u8(s.number_base);
         self.memory = s.memory.map(clean);
         let ans = clean(s.ans);
@@ -708,6 +749,7 @@ impl Calculator {
             MenuAction::Details => self.details(),
             MenuAction::Bits => self.bits(),
             MenuAction::Names => self.list_names(),
+            MenuAction::Programs => self.view = View::Programs(Desk::List(0, false)),
             MenuAction::Sheet => {
                 // The last answer, if it was one and nothing else is being typed.
                 let from = self.names.ans.num.grid().filter(|_| self.input.is_empty());
@@ -969,9 +1011,16 @@ impl Calculator {
     }
 
     fn on_view_key(&mut self, key: Key) {
+        if let View::Programs(_) = self.view {
+            let View::Programs(desk) = core::mem::replace(&mut self.view, View::Sums) else { return };
+            if let Some(next) = self.on_desk_key(desk, key) {
+                self.view = View::Programs(next);
+            }
+            return;
+        }
         let close = matches!(key, Key::F(4) | Key::Backspace);
         match &mut self.view {
-            View::Sums => {}
+            View::Sums | View::Programs(_) => {}
             View::Page(p) => match key {
                 Key::Down => p.top = (p.top + 1).min(p.most()),
                 Key::Up => p.top = p.top.saturating_sub(1),
@@ -1156,6 +1205,144 @@ impl Calculator {
             },
         }
     }
+
+    // ---- programs ----
+
+    pub fn programs(&self) -> &[String] { &self.programs }
+
+    /// The user's programs with the one that is being written among them.
+    fn kept(&self) -> Vec<String> {
+        let mut all = self.programs.clone();
+        let mut desk = match &self.view {
+            View::Programs(d) => Some(d),
+            _ => None,
+        };
+        while let Some(Desk::Run(r)) = desk {
+            desk = Some(&r.from);
+        }
+        if let Some(Desk::Write(p)) = desk {
+            keep(&mut all, p);
+        }
+        all
+    }
+
+    fn source(&self, i: usize) -> &str { self.programs.get(i).map_or_else(|| SAMPLES[(i - self.programs.len()).min(SAMPLES.len() - 1)], String::as_str) }
+
+    /// Start it, or go where the mistake is.
+    fn start(&mut self, source: String, from: Desk) -> Desk {
+        // So that the dice fall differently next time.
+        crate::stats::roll(&self.names.dice);
+        match Machine::new(&source, &self.names) {
+            Ok(machine) => Desk::Run(alloc::boxed::Box::new(Run { machine, source, from, note: String::new(), back: 0 })),
+            Err(t) => {
+                let mut pad = if let Desk::Write(p) = from { p } else { Pad::new(&source, None) };
+                pad.blame(t);
+                Desk::Write(pad)
+            }
+        }
+    }
+
+    /// Where a key leads from here. `None` is back to the sums.
+    fn on_desk_key(&mut self, desk: Desk, key: Key) -> Option<Desk> {
+        match desk {
+            Desk::List(at, sure) => {
+                let count = self.programs.len() + SAMPLES.len();
+                let own = at < self.programs.len();
+                Some(match key {
+                    Key::F(_) | Key::Backspace => return None,
+                    Key::Up => Desk::List(at.saturating_sub(1), false),
+                    Key::Down => Desk::List((at + 1).min(count - 1), false),
+                    Key::Enter => self.start(self.source(at).into(), Desk::List(at, false)),
+                    Key::Char('e' | 'E') | Key::Right => Desk::Write(Pad::new(self.source(at), own.then_some(at))),
+                    Key::Char('n' | 'N') => Desk::Write(Pad { col: 2, ..Pad::new("# ", None) }),
+                    Key::Char('x' | 'X') if own && sure => {
+                        self.programs.remove(at);
+                        Desk::List(at.min(count - 2), false)
+                    }
+                    Key::Char('x' | 'X') if own => Desk::List(at, true),
+                    _ => Desk::List(at, false),
+                })
+            }
+            Desk::Write(mut p) => {
+                if let Some(i) = p.words {
+                    p.words = match key {
+                        Key::Up => Some((i + WORDS.len() - 1) % WORDS.len()),
+                        Key::Down | Key::F(1) => Some((i + 1) % WORDS.len()),
+                        Key::Enter => {
+                            p.word(i);
+                            None
+                        }
+                        // The first one that starts with it.
+                        Key::Char(c) => WORDS.iter().position(|w| w.0.starts_with(c.to_ascii_lowercase())).or(Some(i)),
+                        _ => None,
+                    };
+                    return Some(Desk::Write(p));
+                }
+                match key {
+                    Key::F(1) => p.words = Some(0),
+                    Key::F(2) => {
+                        self.put_away(&mut p);
+                        return Some(self.start(p.source(), Desk::Write(p)));
+                    }
+                    Key::F(3) => p.take(&mut self.held),
+                    Key::F(_) => {
+                        self.put_away(&mut p);
+                        return Some(Desk::List(p.which.unwrap_or(0), false));
+                    }
+                    Key::Enter => p.enter(),
+                    Key::Backspace => p.backspace(),
+                    Key::Up => p.go(-1, 0),
+                    Key::Down => p.go(1, 0),
+                    Key::Left => p.go(0, -1),
+                    Key::Right => p.go(0, 1),
+                    Key::Char(c) if c == ' ' || c.is_ascii_graphic() => p.insert(c),
+                    Key::Char(_) => {}
+                }
+                Some(Desk::Write(p))
+            }
+            Desk::Run(mut r) => {
+                let leave = matches!(key, Key::F(1 | 3 | 4) | Key::Backspace);
+                if let State::Asking(..) = r.machine.state {
+                    match key {
+                        Key::Char(c) if is_expression_char(c) && r.machine.typed.len() < 60 => r.machine.typed.push(c),
+                        Key::Backspace if !r.machine.typed.is_empty() => {
+                            r.machine.typed.pop();
+                        }
+                        Key::Enter => r.note = r.machine.reply().err().map_or(String::new(), |e| e.message()),
+                        _ if leave => return Some(r.from),
+                        _ => {}
+                    }
+                    return Some(Desk::Run(r));
+                }
+                let failed = if let State::Failed(t) = &r.machine.state { Some(t.clone()) } else { None };
+                Some(match key {
+                    Key::Up => {
+                        r.back = (r.back + 1).min(400);
+                        Desk::Run(r)
+                    }
+                    Key::Down => {
+                        r.back = r.back.saturating_sub(1);
+                        Desk::Run(r)
+                    }
+                    Key::F(2) | Key::Char('r' | 'R') => self.start(r.source, r.from),
+                    // To the line that went wrong.
+                    Key::Enter if failed.is_some() => {
+                        let mut pad = match r.from {
+                            Desk::Write(p) => p,
+                            Desk::List(at, _) => Pad::new(&r.source, (at < self.programs.len()).then_some(at)),
+                            Desk::Run(_) => Pad::new(&r.source, None),
+                        };
+                        failed.into_iter().for_each(|t| pad.blame(t));
+                        Desk::Write(pad)
+                    }
+                    _ if leave || (key == Key::Enter && !r.machine.running()) => r.from,
+                    _ => Desk::Run(r),
+                })
+            }
+        }
+    }
+
+    fn put_away(&mut self, p: &mut Pad) { keep(&mut self.programs, p).into_iter().for_each(|i| p.which = Some(i)); }
 
     /// Up (-1) / Down (+1) through previous expressions.
     fn browse_history(&mut self, dir: i32) {

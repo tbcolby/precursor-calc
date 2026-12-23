@@ -14,8 +14,6 @@ const KEY: &str = "state";
 const DAMAGED: &str = "state.damaged";
 /// What changed is saved after one to two of these without a key.
 pub const PAUSE_MS: usize = 2_500;
-/// How long a moving curve stands still.
-pub const PLAY_MS: usize = 160;
 
 pub struct App {
     screen: Screen,
@@ -32,13 +30,15 @@ pub struct App {
     pump: Option<Pump>,
     /// A key came since the last tick.
     busy: bool,
+    /// Moments since a running program was last drawn.
+    undrawn: u32,
 }
 
 impl App {
     pub fn new(screen: Screen, store: Store, trng: Option<Trng>) -> Self {
         let calc = Calculator::new();
         let last_saved = calc.to_saved();
-        let mut app = Self { screen, store, trng, calc, last_saved, read_only: false, status: String::new(), pump: None, busy: false };
+        let mut app = Self { screen, store, trng, calc, last_saved, read_only: false, status: String::new(), pump: None, busy: false, undrawn: 0 };
         app.reload();
         app.draw();
         app
@@ -86,7 +86,13 @@ impl App {
     pub fn tick(&mut self) -> bool {
         if self.playing() {
             self.calc.play();
-            return true;
+            // Working comes first: a program is drawn six times a second.
+            self.undrawn += 1;
+            if !self.playing() || self.undrawn as usize * self.calc.moment() >= 160 {
+                self.undrawn = 0;
+                return true;
+            }
+            return false;
         }
         if core::mem::take(&mut self.busy) {
             return false;
@@ -120,10 +126,15 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: Key) -> Action {
+        let was = self.playing();
         let action = self.calc.on_key(key);
+        // A program may never come back: what was written is safe first.
+        if !was && self.playing() && matches!(self.calc.view(), calc_core::calculator::View::Programs(_)) {
+            self.save();
+        }
         self.busy = true;
         if let Some(p) = &self.pump {
-            p.set_interval(if self.playing() { PLAY_MS } else { PAUSE_MS });
+            p.set_interval(self.interval_ms());
             p.run();
         }
         if self.calc.take_overwrite_request() && self.read_only {
@@ -138,6 +149,9 @@ impl App {
         self.screen.refresh_size();
         self.draw();
     }
+
+    /// Until the next tick.
+    pub fn interval_ms(&self) -> usize { if self.playing() { self.calc.moment() } else { PAUSE_MS } }
 
     pub fn playing(&self) -> bool { self.calc.playing() }
 

@@ -57,6 +57,7 @@ pub struct Solid {
 }
 
 /// One bit a dot, 32 to a word, lowest bit first.
+#[derive(Clone, Debug)]
 pub struct Picture {
     pub w: usize,
     pub h: usize,
@@ -65,7 +66,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(w: usize, h: usize) -> Picture {
+    pub(crate) fn new(w: usize, h: usize) -> Picture {
         let stride = w.div_ceil(32);
         Picture { w, h, stride, bits: alloc::vec![0; stride * h] }
     }
@@ -73,7 +74,7 @@ impl Picture {
     pub fn get(&self, x: usize, y: usize) -> bool { self.bits[y * self.stride + x / 32] >> (x % 32) & 1 == 1 }
 
     /// From `a` to `b` in one row, both included, all light or all dark.
-    fn span(&mut self, y: i32, a: i32, b: i32, dark: bool) {
+    pub(crate) fn span(&mut self, y: i32, a: i32, b: i32, dark: bool) {
         if y < 0 || y >= self.h as i32 || b < 0 || a >= self.w as i32 || a > b {
             return;
         }
@@ -95,6 +96,45 @@ impl Picture {
             let (x, y) = (a.0 + (b.0 - a.0) * i / k, a.1 + (b.1 - a.1) * i / k);
             for t in 0..thick {
                 self.span(y + t, x, x + thick - 1, true);
+            }
+        }
+    }
+
+    /// A thin line, cut off at the edges however far it goes on.
+    pub(crate) fn line_cut(&mut self, a: (i32, i32), b: (i32, i32)) {
+        let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        let (mut from, mut to) = (0.0f64, 1.0f64);
+        for (p, q) in [(-dx, a.0 as f64), (dx, self.w as f64 - 1.0 - a.0 as f64), (-dy, a.1 as f64), (dy, self.h as f64 - 1.0 - a.1 as f64)] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return;
+                }
+            } else if p < 0.0 {
+                from = from.max(q / p);
+            } else {
+                to = to.min(q / p);
+            }
+        }
+        if from <= to {
+            let at = |t: f64| ((a.0 as f64 + dx * t).round() as i32, (a.1 as f64 + dy * t).round() as i32);
+            self.line(at(from), at(to), 1);
+        }
+    }
+
+    /// A ring, or a disc.
+    pub(crate) fn round(&mut self, x: i32, y: i32, r: i32, full: bool) {
+        let half = |d: i32| ((r * r + r - d * d).max(0) as f64).sqrt() as i32;
+        for d in -r..=r {
+            if (0..self.h as i32).contains(&(y + d)) {
+                let (w, next) = (half(d), if d.abs() == r { 0 } else { half(d.abs() + 1) });
+                if full {
+                    self.span(y + d, x - w, x + w, true);
+                } else {
+                    // As far in as the next row begins, so that there are no gaps.
+                    let inner = if d.abs() == r { 0 } else { (next + 1).min(w) };
+                    self.span(y + d, x - w, x - inner, true);
+                    self.span(y + d, x + inner, x + w, true);
+                }
             }
         }
     }

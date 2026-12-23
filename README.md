@@ -23,6 +23,8 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Chance**: `normcdf invnorm tcdf invt chicdf invchi fcdf binompdf binomcdf poissonpdf poissoncdf`, `rand randint randnorm` from the device's random source, and `ttest chitest tint` with their working.
 - **Complex numbers**: `sqrt(-4)` is `2i`, `(1+i)^10` is `32i`, exact where they can be. Every function takes them; `re im arg conj cis` too. A polynomial gives all its roots, and F2 draws them as points on the plane.
 - **Several equations**: `2x+3y=7, x-y=1/2` is exact, with the elimination step by step. Ones that curve, such as `x^2+y^2=25, x+y=7`, are searched for.
+- **Programs** (F3 `r`): written on the device, with `if`, `while`, `for`, `repeat`, procedures of your own, lists, questions, and a pen that draws. F1 has a list of words, F2 runs it, and a mistake takes you to its line. Nine come with it: a guessing game, a tree, a dragon, primes, a clock hand.
+- **Functions that call themselves**: `fib(n)=when(n<2,n,fib(n-1)+fib(n-2))`, and `fib(1000)` is exact. `when` can hold several questions.
 - **Names**: `r=4`, `f(x)=x^2-2`. They are kept. F3 `n` lists them and F3 `f` forgets them.
 - **Percentages**: `80+15%` is 92, `15% of 80` is 12. With a number after it, `%` is the remainder: `17%5`.
 - **Whole numbers**: `gcd lcm ncr npr mod factor prime`, `and or xor`, `0xff`, `0b1010`, `255 in hex`, and a screen of bits to flip (`P`).
@@ -87,24 +89,53 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | | `w n - l r o b c` | Width, not, minus, shifts, rotate, swap bytes, clear |
 | | Enter | Use as the answer |
 
+In programs: Enter runs, `E` changes, `N` starts a new one, `X` twice throws one away. While writing: F1 words, F2 run, F3 takes a line out and, on an empty line, puts it back. While running: F4 stops it, ↑ ↓ read back, `R` runs it again.
+
+## Programs
+
+One thing to a line. The first line, after a `#`, is the name. Space at the start of a line is put there for you.
+
+```
+# Times table
+ask "Of?", n
+for k=1 to 10
+  print k, " x ", n, " = ", k*n
+end
+```
+
+| Words | |
+|---|---|
+| `x=5` `a=[1,2]` `a[3]=9` | A value, a list, and a list made one longer |
+| `print a, "text"` / `ask "How many?", n` | Say something / ask for a number |
+| `if` `else if` `else` `end` | In a condition one `=` asks. `and` and `or` join two |
+| `while x<9`, `repeat 4`, `for k=1 to 9 step 2`, `break`, `end` | Again and again |
+| `to tree(n)` … `return` … `end` | A piece you call by name. What is first given a value inside it stays inside |
+| `f(x)=x^2` | A function |
+| `go 50` `turn 90` `face 0` `move 0,0` `up` `down` | The pen. The middle is 0,0 and turning is to the right, in degrees |
+| `line` `circle` `disc` `dot` `write "text"` `clear` | The picture, 320 by 300 |
+| `wait 1` `stop` | Seconds / the end |
+
+A program sees your names but never changes them. It can always be stopped. Pieces can be 200 deep inside one another, a list holds 400 numbers, and a program 4,000 characters. `clear` works at most three times a second, so that nothing can flash.
+
 In algebraic mode a menu function inserts parseable text (`sqrt(`, `^2`, `!`, `1/(`, or `^-1` after a number), and +/- wraps the whole input in `-( )`.
 
 ## Storage
 
 | PDDB dictionary | Key | Contents |
 |---|---|---|
-| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, the last 60 sums, the exact answer, names, functions, curves |
+| `calc.settings` | `state` | JSON: `version`, mode, angle mode, base, M0–M9, ans, RPN stack and LASTx, the last 60 sums, the exact answer, names, functions, curves, programs |
 
 - Written through `precursor-appkit`'s `Store`, which writes a spare copy first so that a power cut can't lose the tape, and a shorter record never leaves a stale tail. Version 0.1 wrote over the old value in place, which corrupted the record whenever it got shorter.
 - Saved when something changed: 2.5 to 5 seconds after the last key, on leaving the app, and on losing focus.
 - Reloaded when a PDDB basis is locked or unlocked.
-- Versions 0.1 to 0.3 still load. Version 0.3 won't write over a record from 0.4. A damaged record is copied to `state.damaged` and the tape starts clean. A record that a newer version wrote is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
+- Versions 0.1 to 0.3 still load. Version 0.3 won't write over a record from 0.4. A damaged record is copied to `state.damaged` and the tape starts clean. Once there is a program in it, 0.10 and older won't write over the record. A record that a newer version wrote is not overwritten; the status line says so, and F3 `w` lets you overwrite it deliberately.
 - Non-finite values can't be stored (all results are checked), so the record always round-trips.
 
 ## Limitations
 
 - RPN works in rounded numbers.
-- No programs yet.
+- A function can call itself 24 deep, or be worked out from the bottom up when it has one whole number. After 20,000 calls it gives up and says so. It can't be drawn.
+- Programs work with numbers and lists, not with text.
 - Many formulas have an integral it can't find, and some, such as `e^(-x^2)`, have none.
 - One unknown at a time. Units can't be used in graphs or equations with an unknown.
 - RPN constants and stack moves are not printed on the tape.
@@ -133,6 +164,7 @@ core/src/solid.rs       surfaces and curves in space
 core/src/stats.rs       lists, chance, tests and fits
 core/src/grid.rs        matrices and the grid editor
 core/src/graph.rs       curves and the places worth stopping at
+core/src/program.rs     programs: reading, running and writing them
 core/src/bits.rs        the bit view
 core/src/units.rs       units, all with exact factors
 core/src/parser.rs      grammar notes and one-number evaluation

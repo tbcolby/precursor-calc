@@ -6,6 +6,7 @@ use calc_core::bits::Bits;
 use calc_core::calculator::{Plane, Overlay, Page, View};
 use calc_core::graph::{Area, Graph, COLUMNS};
 use calc_core::grid::{Grid, Sheet};
+use calc_core::program::{indents, title, Desk, Pad, Run, State, HIGH, SAMPLES, WIDE, WORDS};
 use calc_core::solid::{Look, Solid};
 use calc_core::stats::{brief, range, Data};
 use calc_core::functions::NumberBase;
@@ -466,6 +467,140 @@ fn draw_solid(screen: &Screen, s: &Solid) {
     }
 }
 
+/// Your programs, those that came with it, and how the marked one begins.
+fn draw_programs(screen: &Screen, own: &[String], at: usize, sure: bool) {
+    let w = screen.size().x;
+    let top = screen.header("Programs") + 8;
+    let bottom = screen.footer(match (sure, at < own.len()) {
+        (true, _) => "X again throws it away for good   ↑↓ keeps it",
+        (_, true) => "Enter run  E change  N new  X throw away  F4 back",
+        _ => "Enter run  E look inside  N write a new one  F4 back",
+    });
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let step = regular + 5;
+    let peek = 9 * (small + 1) + 10;
+    let rows = ((bottom - peek - top) / step) as usize;
+    let all: Vec<&str> = own.iter().map(String::as_str).chain(SAMPLES).collect();
+    let first = at.saturating_sub(rows / 2).min(all.len().saturating_sub(rows));
+    for (i, s) in all.iter().enumerate().skip(first).take(rows) {
+        let y = top + (i - first) as isize * step;
+        let style = if i == at { GlyphStyle::Bold } else { GlyphStyle::Regular };
+        screen.text_in(Point::new(MARGIN + 10, y), Point::new(w - MARGIN - 60, y + regular), style, &title(s));
+        if i < own.len() {
+            screen.text_right(Point::new(w - MARGIN - 8, y + 2), 60, GlyphStyle::Small, "yours");
+        }
+        if i == at {
+            screen.frame(Point::new(MARGIN, y - 3), Point::new(w - MARGIN, y + regular + 1), 1);
+        }
+    }
+    let y = bottom - peek;
+    screen.fill_rects([(Point::new(MARGIN, y), Point::new(w - MARGIN, y))], PixelColor::Dark);
+    // How it begins.
+    let lines: Vec<String> = all[at].lines().map(String::from).collect();
+    for (k, (l, deep)) in lines.iter().zip(indents(&lines)).skip(1).take(9).enumerate() {
+        let (x, y) = (MARGIN + 10 + 10 * deep.min(8) as isize, y + 6 + k as isize * (small + 1));
+        screen.text_in(Point::new(x, y), Point::new(w - MARGIN, y + small), GlyphStyle::Small, &calc_core::format::ellipsize(l, 46 - deep.min(8) * 2));
+    }
+}
+
+/// A program being written. The space in front of each line shows what is inside what.
+fn draw_pad(screen: &Screen, p: &Pad) {
+    let w = screen.size().x;
+    let top = screen.header(&title(&p.source())) + 6;
+    let bottom = screen.footer("F1 words  F2 run  F3 take a line out  F4 done");
+    let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
+    let step = regular + 2;
+    let floor = if p.trouble.is_some() { bottom - regular - 10 } else { bottom - 2 };
+    let rows = ((floor - top) / step).max(1) as usize;
+    let first = p.row.saturating_sub(rows / 2).min(p.lines.len().saturating_sub(rows));
+    let deep = indents(&p.lines);
+    for (i, line) in p.lines.iter().enumerate().skip(first).take(rows) {
+        let y = top + (i - first) as isize * step;
+        let inside = deep[i].min(10);
+        let x = MARGIN + 24 + 12 * inside as isize;
+        let most = 36 - inside * 3 / 2;
+        let remark = line.starts_with('#');
+        let text = if i == p.row {
+            let cut = line.char_indices().nth(p.col).map_or(line.len(), |c| c.0);
+            input_line(&line[..cut], &line[cut..], most)
+        } else {
+            calc_core::format::ellipsize(line, most)
+        };
+        screen.text_right(Point::new(MARGIN + 18, y + 3), 24, GlyphStyle::Small, &format!("{}", i + 1));
+        screen.text_in(Point::new(x, y), Point::new(w - 2, y + regular), if remark { GlyphStyle::Bold } else { GlyphStyle::Regular }, &text);
+        let mut rects: Vec<_> = (0..inside).map(|k| MARGIN + 26 + 12 * k as isize).flat_map(|x| (y..y + step).step_by(3).map(move |y| (Point::new(x, y), Point::new(x, y)))).collect();
+        if p.trouble.as_ref().is_some_and(|t| t.line == i) {
+            rects.push((Point::new(x, y + regular), Point::new(w - MARGIN, y + regular + 1)));
+        }
+        screen.fill_rects(rects, PixelColor::Dark);
+    }
+    if let Some(t) = &p.trouble {
+        screen.text_in(Point::new(MARGIN + 4, floor + 5), Point::new(w - MARGIN, floor + 5 + regular), GlyphStyle::Bold, &t.what);
+        screen.frame(Point::new(MARGIN - 2, floor + 1), Point::new(w - MARGIN + 2, bottom - 3), 1);
+    }
+    if let Some(at) = p.words {
+        const SHOW: usize = 12;
+        let (tl, br) = (Point::new(MARGIN + 6, top - 3), Point::new(w - MARGIN - 6, top - 3 + regular + 14 + SHOW as isize * (small + 6)));
+        screen.fill(tl, br, PixelColor::Light);
+        screen.frame(tl, br, 2);
+        screen.text_in(Point::new(tl.x + 8, tl.y + 5), Point::new(br.x - 8, tl.y + 5 + regular), GlyphStyle::Bold, "↑↓ choose, Enter puts it in");
+        let first = at.saturating_sub(SHOW / 2).min(WORDS.len() - SHOW);
+        for (i, (word, what)) in WORDS.iter().enumerate().skip(first).take(SHOW) {
+            let y = tl.y + regular + 11 + (i - first) as isize * (small + 6);
+            screen.text_in(Point::new(tl.x + 10, y), Point::new(tl.x + 112, y + small), GlyphStyle::Small, word);
+            screen.text_in(Point::new(tl.x + 114, y), Point::new(br.x - 6, y + small), GlyphStyle::Small, what);
+            if i == at {
+                screen.frame(Point::new(tl.x + 6, y - 3), Point::new(br.x - 4, y + small + 1), 1);
+            }
+        }
+    }
+}
+
+/// A program at work: its picture, what it says, and what it asks.
+fn draw_run(screen: &Screen, r: &Run) {
+    let w = screen.size().x;
+    let m = &r.machine;
+    let mut top = screen.header(&m.title) + 4;
+    let mut bottom = screen.footer(match &m.state {
+        State::Running => "F4 stop",
+        State::Asking(..) => "Type a number, then Enter   F4 stop",
+        State::Done => "R again  ↑↓ read back  Enter done",
+        State::Failed(_) => "Enter shows the line  R again  F4 back",
+    });
+    let regular = screen.line_height(GlyphStyle::Regular);
+    if let Some(p) = &m.picture {
+        let left = (w - WIDE as isize) / 2;
+        let at = |x: usize, y: usize| Point::new(left + x as isize, top + y as isize);
+        for (x, y, text) in &m.labels {
+            if (0..WIDE as i32 - 8).contains(x) && (0..HIGH as i32 - 14).contains(y) {
+                let (x, y) = (*x as usize, *y as usize);
+                screen.text_in(at(x, y), at(WIDE - 1, y + 14), GlyphStyle::Small, text);
+            }
+        }
+        screen.fill_rects(p.runs().map(|(y, a, b)| (at(a, y), at(b, y))), PixelColor::Dark);
+        top += HIGH as isize + 4;
+        screen.fill_rects([(Point::new(MARGIN, top - 2), Point::new(w - MARGIN, top - 2))], PixelColor::Dark);
+    }
+    let foot = match &m.state {
+        State::Asking(words, _) => Some((words.clone(), format!("{}_", m.typed))),
+        State::Failed(t) => Some((format!("Line {} went wrong", t.line + 1), t.what.clone())),
+        _ => None,
+    };
+    if let Some((above, below)) = foot {
+        let y = bottom - 2 * regular - 14;
+        screen.frame(Point::new(MARGIN - 2, y), Point::new(w - MARGIN + 2, bottom - 4), 2);
+        screen.text_in(Point::new(MARGIN + 6, y + 5), Point::new(w - MARGIN - 4, y + 5 + regular), GlyphStyle::Regular, if r.note.is_empty() { &above } else { &r.note });
+        screen.text_in(Point::new(MARGIN + 6, y + 7 + regular), Point::new(w - MARGIN - 4, y + 7 + 2 * regular), GlyphStyle::Bold, &below);
+        bottom = y - 2;
+    }
+    let step = regular + 1;
+    let rows = ((bottom - top) / step).max(0) as usize;
+    for (i, line) in r.words(38, rows).iter().enumerate() {
+        let y = top + 2 + i as isize * step;
+        screen.text_in(Point::new(MARGIN, y), Point::new(w - 2, y + regular), GlyphStyle::Regular, line);
+    }
+}
+
 /// A list as bars, a box or a line; pairs as points with the curve that fits.
 fn draw_data(screen: &Screen, d: &Data) {
     let w = screen.size().x;
@@ -738,6 +873,14 @@ pub fn draw(screen: &Screen, calc: &Calculator, status: &str) {
         }
         View::Bits(b) => {
             draw_bits(screen, b);
+            return screen.flush();
+        }
+        View::Programs(d) => {
+            match d {
+                Desk::List(at, sure) => draw_programs(screen, calc.programs(), *at, *sure),
+                Desk::Write(p) => draw_pad(screen, p),
+                Desk::Run(r) => draw_run(screen, r),
+            }
             return screen.flush();
         }
         View::Solid(s) => {

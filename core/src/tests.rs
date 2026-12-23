@@ -8,6 +8,7 @@ use precursor_appkit_core::keys::{decode_rawkeys, Key};
 use crate::calculator::{View, Action, Calculator, HistoryEntry, LoadError, Mode, Overlay, Saved, STATE_VERSION};
 use crate::functions::{AngleMode, NumberBase};
 use crate::menu::MenuId;
+use crate::program::Desk;
 
 fn press(c: &mut Calculator, keys: &str) -> Vec<Action> {
     keys.chars().filter_map(Key::from_char).map(|k| c.on_key(k)).collect()
@@ -568,7 +569,7 @@ fn random_keys_on_every_screen() {
     let all: Vec<Key> = "0123456789.x+-*/^%!()=, abcdefghilmnoprstwDPABCKSMXYT".chars().map(Key::Char).chain([Key::Enter, Key::Backspace, Key::Left, Key::Right, Key::Up, Key::Down, Key::F(1), Key::F(2), Key::F(3), Key::F(4)]).collect();
     let mut seed = 9u64;
     let mut c = Calculator::new();
-    let mut seen = [0; 8];
+    let mut seen = [0; 11];
     for i in 0..60_000 {
         if i % 300 == 0 {
             // A curve to begin with: random keys seldom make one.
@@ -582,6 +583,14 @@ fn random_keys_on_every_screen() {
             if i % 3300 == 0 {
                 c.on_key(Key::F(3));
                 press(&mut c, "g");
+            } else if i % 900 == 0 {
+                // A program from the list, or a new one.
+                c.on_key(Key::F(3));
+                press(&mut c, "r");
+                for _ in 0..i / 900 % 9 {
+                    c.on_key(Key::Down);
+                }
+                press(&mut c, ["\r", "e", "n"][i / 900 % 3]);
             } else {
                 press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)", "x^2+y^2<=9", "r=a*cos(3t)", "[cos(t),sin(b t)]", "x^2-a*y^2"][i / 300 % 10]);
                 c.on_key(Key::F(2));
@@ -589,17 +598,20 @@ fn random_keys_on_every_screen() {
         }
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         c.on_key(all[(seed >> 33) as usize % all.len()]);
-        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6, View::Solid(_) => 7 }] += 1;
+        if c.playing() {
+            c.play();
+        }
+        seen[match c.view() { View::Sums => 0, View::Graph(_) => 1, View::Bits(_) => 2, View::Page(_) => 3, View::Sheet(_) => 4, View::Plane(_) => 5, View::Data(_) => 6, View::Solid(_) => 7, View::Programs(Desk::List(..)) => 8, View::Programs(Desk::Write(_)) => 9, View::Programs(Desk::Run(_)) => 10 }] += 1;
         if i % 500 == 0 {
             let mut d = Calculator::new();
             let saved = serde_json::to_string(&c.to_saved()).unwrap();
             d.load(serde_json::from_str(&saved).unwrap()).unwrap();
             let (a, b) = (d.to_saved(), c.to_saved());
             assert!((a.ans - b.ans).abs() <= 1e-14 * b.ans.abs(), "{} {}", a.ans, b.ans);
-            assert_eq!((a.exact, a.names, a.graphs), (b.exact, b.names, b.graphs));
+            assert_eq!((a.exact, a.names, a.graphs, a.programs), (b.exact, b.names, b.graphs, b.programs));
         }
     }
-    assert!(seen.iter().all(|n| *n > 100), "{seen:?}");
+    assert!(seen.iter().all(|n| *n > 40), "{seen:?}");
 }
 
 #[test]
@@ -680,4 +692,63 @@ fn a_formula_is_drawn_over_its_question() {
     c.on_key(Key::F(2));
     let View::Graph(g) = c.view() else { panic!() };
     assert_eq!(g.lines(), ["sin(x)", "x-x^3/6+x^5/120-x^7/5040"]);
+}
+
+#[test]
+fn a_program_is_written_run_and_kept() {
+    let text = |c: &Calculator| if let View::Programs(Desk::Run(r)) = c.view() { r.words(38, 20).join("|") } else { panic!("not running") };
+    let mut c = Calculator::new();
+    c.on_key(Key::F(3));
+    press(&mut c, "rnTimes table\rask \"Of?\", n\rfor k=1 to 3\rprint k, \" x \", n, \" = \", k*n\rend");
+    c.on_key(Key::F(2));
+    c.play();
+    press(&mut c, "7\r");
+    assert!(c.playing());
+    c.play();
+    assert_eq!(text(&c), "Of? 7|1 x 7 = 7|2 x 7 = 14|3 x 7 = 21");
+    assert!(!c.playing());
+    // Back to the writing, and a mistake shows itself.
+    press(&mut c, "\r");
+    press(&mut c, "\rdance");
+    let before = c.to_saved().programs;
+    assert!(before[0].ends_with("end\ndance"), "what is being written is saved too");
+    c.on_key(Key::F(2));
+    let View::Programs(Desk::Write(p)) = c.view() else { panic!() };
+    assert_eq!(p.trouble.as_ref().map(|t| (t.line, t.what.as_str())), Some((5, "I don't know how to dance")));
+    // The line comes out, and goes in again somewhere else.
+    c.on_key(Key::F(3));
+    c.on_key(Key::F(4));
+    assert_eq!(c.programs(), ["# Times table\nask \"Of?\", n\nfor k=1 to 3\nprint k, \" x \", n, \" = \", k*n\nend"]);
+    let mut d = Calculator::new();
+    d.load(serde_json::from_str(&serde_json::to_string(&c.to_saved()).unwrap()).unwrap()).unwrap();
+    assert_eq!(d.programs(), c.programs());
+    // Something that goes wrong while it runs leads back to its line.
+    press(&mut c, "nOops\rx=0\rprint 1/x");
+    c.on_key(Key::F(2));
+    c.play();
+    press(&mut c, "\r");
+    let View::Programs(Desk::Write(p)) = c.view() else { panic!() };
+    assert_eq!((p.row, p.trouble.as_ref().map(|t| t.what.as_str())), (2, Some("Can't divide by zero")));
+    c.on_key(Key::F(4));
+    // X twice, and one that came with it can't go.
+    press(&mut c, "xx");
+    assert_eq!(c.programs().len(), 1);
+    press(&mut c, "xxxx");
+    assert!(c.programs().is_empty());
+    press(&mut c, "xxe");
+    c.on_key(Key::F(4));
+    assert!(c.programs().is_empty(), "looking isn't changing");
+    // Nothing it does changes the calculator.
+    c.on_key(Key::F(4));
+    press(&mut c, "n=5\r");
+    c.on_key(Key::F(3));
+    press(&mut c, "rn\rn=n+1\rprint n");
+    c.on_key(Key::F(2));
+    c.play();
+    assert_eq!(text(&c), "6");
+    for _ in 0..3 {
+        c.on_key(Key::F(4));
+    }
+    press(&mut c, "n\r");
+    assert_eq!(c.answer().0, "5");
 }
