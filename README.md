@@ -12,6 +12,9 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 - **Calculus**: `diff(x^2*sin(x))` is a formula, and `D` lists each rule used. `diff(x^2,3)` is the slope at 3; `int(x^2,0,1)` is the area, `1/3`. Angles are in radians here, and it says so.
 - **Units**: `60 mph in km/h`, `5 ft 11 in in cm`, `70 kg * 9.81 m/s^2 in n`. Length, mass, time, speed, temperature, area, volume, force, pressure, energy, power, data and electricity. Metres and seconds don't add.
 - **Grids** (F3 `g` fills one in): `[1,2;3,4]`, exact. `det inv tr rref rank trace dot cross norm eig id`, powers, `a[2,1]` for one number. `D` shows each row operation.
+- **Shapes**: `x^2+y^2=25`, `r=cos(5t)`, `[cos(t),sin(2t)]`, and shaded regions: `y>x^2-3`, `1<x^2+y^2<4`. Up to three at once, with the cross walking along any of them.
+- **Dials**: an unknown letter in a graph, as in `a*sin(b x)`, can be turned with `[` and `]`, or left to turn by itself with `P`. `K` keeps the values.
+- **Questions**: `x^2<4` answers `-2 < x < 2`. `3 ft < 1 m` is true. A comparison is worth 1 or 0, so `(x<0)*x^2` is a curve in pieces.
 - **Statistics**: `mean median mode sd sdp var varp quart sort count corr`, exact when the list is. F2 draws a list as bars, a box or a line, and two rows as points with a line, quadratic, cubic, exponential, power or logarithm through them. `B` finds the best, `S` keeps it as `fit(x)`.
 - **Chance**: `normcdf invnorm tcdf invt chicdf invchi fcdf binompdf binomcdf poissonpdf poissoncdf`, `rand randint randnorm` from the device's random source, and `ttest chitest tint` with their working.
 - **Complex numbers**: `sqrt(-4)` is `2i`, `(1+i)^10` is `32i`, exact where they can be. Every function takes them; `re im arg conj cis` too. A polynomial gives all its roots, and F2 draws them as points on the plane.
@@ -69,6 +72,8 @@ Status: builds at the toolkit's xous-core anchor, clippy-clean, host tests pass 
 | Grid | arrows, Enter | Move, next cell |
 | | F2 F3 / `X` `Y` / `T` | Add a column, a row / remove a row, a column / turn it on its side |
 | | F1 | Done: puts it in the line |
+| | `[` `]` / Enter / `P` / `K` | Turn a letter / the next letter / by itself / keep it |
+| | `Q` | Same scale both ways |
 | Data | ← → / ↑ ↓ | Walk along it / next picture or curve |
 | | `B` `S` `R` / `+` `-` `N` / `D` | Best fit, keep it, misses / bars, bell curve / every number |
 | Bits | Space, arrows | Flip, move |

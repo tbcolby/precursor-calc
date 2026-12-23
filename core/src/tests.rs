@@ -579,11 +579,11 @@ fn random_keys_on_every_screen() {
                 c.on_key(Key::F(4));
             }
             press(&mut c, "CC");
-            if i % 2100 == 0 {
+            if i % 3000 == 0 {
                 c.on_key(Key::F(3));
                 press(&mut c, "g");
             } else {
-                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)"][i / 300 % 6]);
+                press(&mut c, ["x^2-2", "1/x", "sin(x)", "x^5=1\r", "[3,1,4,1,5;9,2,6,5,3]", "randint(1,6,30)", "x^2+y^2<=9", "r=a*cos(3t)", "[cos(t),sin(b t)]"][i / 300 % 9]);
                 c.on_key(Key::F(2));
             }
         }

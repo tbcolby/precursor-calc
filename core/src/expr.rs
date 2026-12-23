@@ -29,8 +29,45 @@ pub enum Node {
     Grid(usize, Vec<Node>),
     Percent(Box<Node>),
     With(Box<Node>, Unit),
+    /// 1 when it is so, 0 when it isn't.
+    Compare(Compare, Box<Node>, Box<Node>),
     /// Only at the top, or as something to solve.
     Equal(Box<Node>, Box<Node>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compare {
+    Less,
+    Most,
+    More,
+    Least,
+    Same,
+    Differ,
+}
+
+impl Compare {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Compare::Less => "<",
+            Compare::Most => "<=",
+            Compare::More => ">",
+            Compare::Least => ">=",
+            Compare::Same => "==",
+            Compare::Differ => "<>",
+        }
+    }
+
+    /// Whether it holds for two things that are in this order.
+    pub fn holds(self, o: core::cmp::Ordering) -> bool {
+        match self {
+            Compare::Less => o.is_lt(),
+            Compare::Most => o.is_le(),
+            Compare::More => o.is_gt(),
+            Compare::Least => o.is_ge(),
+            Compare::Same => o.is_eq(),
+            Compare::Differ => o.is_ne(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +124,7 @@ enum Tok {
     Comma,
     Semi,
     Equal,
+    Compare(Compare),
 }
 
 fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
@@ -155,6 +193,20 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, CalcError> {
             ']' => Tok::CloseGrid,
             ',' => Tok::Comma,
             ';' => Tok::Semi,
+            '<' | '>' | '=' if at(i) == '=' => {
+                i += 1;
+                Tok::Compare(match c {
+                    '<' => Compare::Most,
+                    '>' => Compare::Least,
+                    _ => Compare::Same,
+                })
+            }
+            '<' if at(i) == '>' => {
+                i += 1;
+                Tok::Compare(Compare::Differ)
+            }
+            '<' => Tok::Compare(Compare::Less),
+            '>' => Tok::Compare(Compare::More),
             '=' => Tok::Equal,
             'π' => Tok::Word("pi".into(), spaced),
             c if c.is_ascii_alphabetic() => {
@@ -263,7 +315,24 @@ impl Parser<'_> {
         if self.depth > DEEPEST { Err(CalcError::Domain("Too deep to follow")) } else { Ok(()) }
     }
 
+    /// A sum, or sums set against each other: `1 < x < 5` is both at once.
     fn expr(&mut self) -> Result<Node, CalcError> {
+        let mut last = self.added()?;
+        let mut all: Option<Node> = None;
+        while let Some(&Tok::Compare(c)) = self.peek() {
+            self.pos += 1;
+            let next = self.added()?;
+            let one = Node::Compare(c, Box::new(last), Box::new(next.clone()));
+            all = Some(match all {
+                Some(a) => bin(Op::Mul, a, one),
+                None => one,
+            });
+            last = next;
+        }
+        Ok(all.unwrap_or(last))
+    }
+
+    fn added(&mut self) -> Result<Node, CalcError> {
         let mut v = self.term()?;
         while let Some(&Tok::Op(op @ (Op::Add | Op::Sub))) = self.peek() {
             self.pos += 1;
@@ -563,7 +632,7 @@ impl Node {
         match self {
             Node::Num(_) | Node::Real(_) | Node::Name(_) => Vec::new(),
             Node::Neg(a) | Node::Fun(_, a) | Node::Percent(a) | Node::With(a, _) => alloc::vec![a],
-            Node::Bin(_, a, b) | Node::Equal(a, b) => alloc::vec![a, b],
+            Node::Bin(_, a, b) | Node::Equal(a, b) | Node::Compare(_, a, b) => alloc::vec![a, b],
             Node::Call(_, args) | Node::Grid(_, args) => args.iter().collect(),
         }
     }
@@ -579,6 +648,7 @@ impl Node {
             Node::With(a, u) => Node::With(go(a)?, u.clone()),
             Node::Bin(op, a, b) => Node::Bin(*op, go(a)?, go(b)?),
             Node::Equal(a, b) => Node::Equal(go(a)?, go(b)?),
+            Node::Compare(c, a, b) => Node::Compare(*c, go(a)?, go(b)?),
             Node::Call(n, args) => Node::Call(n.clone(), args.iter().map(f).collect::<Result<_, _>>()?),
             Node::Grid(rows, args) => Node::Grid(*rows, args.iter().map(f).collect::<Result<_, _>>()?),
         })
@@ -597,6 +667,16 @@ impl Node {
         self.parts().iter().for_each(|p| p.names(out));
     }
 
+    /// Whether it is a question: one comparison, or several joined up.
+    pub fn is_question(&self) -> bool {
+        match self {
+            Node::Compare(..) => true,
+            Node::Bin(Op::Mul, a, b) => a.is_question() && b.is_question(),
+            Node::Call(n, args) => matches!(n.as_str(), "and" | "or" | "xor") && args.iter().all(Node::is_question),
+            _ => false,
+        }
+    }
+
     /// Whether an angle matters to it.
     pub fn has_angle(&self) -> bool {
         matches!(self, Node::Fun(Func::Sin | Func::Cos | Func::Tan | Func::Asin | Func::Acos | Func::Atan, _)) || self.parts().iter().any(|p| p.has_angle())
@@ -605,6 +685,7 @@ impl Node {
     /// How tightly it holds together: 1 sum, 2 product, 3 sign, 4 power, 5 a thing on its own.
     fn grip(&self) -> u8 {
         match self {
+            Node::Compare(..) | Node::Equal(..) => 0,
             Node::Bin(Op::Add | Op::Sub, ..) => 1,
             Node::Bin(Op::Mul | Op::Div | Op::Mod, ..) => 2,
             Node::Num(r) if r.is_negative() => 3,
@@ -612,7 +693,6 @@ impl Node {
             Node::Real(v) if *v < 0.0 => 3,
             Node::Neg(_) => 3,
             Node::Bin(Op::Pow, ..) | Node::Fun(Func::Factorial | Func::Square | Func::Cube, _) => 4,
-            Node::Equal(..) => 0,
             Node::With(..) | Node::Percent(_) => 2,
             _ => 5,
         }
@@ -620,7 +700,6 @@ impl Node {
 
     fn within(&self, least: u8) -> String { if self.grip() < least { format!("({})", self.text()) } else { self.text() } }
 
-    /// As it would be typed. It always reads back as the same tree, or one worth the same.
     /// Something to type that gives this back, with every digit.
     pub fn typed(&self) -> String {
         fn full(n: &Node) -> Result<Node, CalcError> {
@@ -633,6 +712,7 @@ impl Node {
         full(self).map_or_else(|_| self.text(), |n| n.text())
     }
 
+    /// As it would be typed. It always reads back as the same tree, or one worth the same.
     pub fn text(&self) -> String {
         match self {
             Node::Num(r) => r.text(),
@@ -683,6 +763,7 @@ impl Node {
             Node::Percent(a) => format!("{}%", a.within(5)),
             Node::With(a, u) => format!("{} {}", a.within(5), u.label),
             Node::Equal(a, b) => format!("{}={}", a.text(), b.text()),
+            Node::Compare(c, a, b) => format!("{}{}{}", a.within(1), c.symbol(), b.within(1)),
         }
     }
 }

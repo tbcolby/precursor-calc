@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::big::Rat;
 use crate::complex;
 use crate::eval::{Answer, Names, Num, Root, Value};
-use crate::expr::{Known, Node};
+use crate::expr::{Compare, Known, Node};
 use crate::format::format_decimal;
 use crate::functions::{AngleMode, CalcError, Func, Op};
 use crate::grid::Grid;
@@ -78,6 +78,7 @@ enum Fast {
     Bin(Op, Box<Fast>, Box<Fast>),
     Fun(Func, Box<Fast>),
     Two(Pair, Box<Fast>, Box<Fast>),
+    Compare(Compare, Box<Fast>, Box<Fast>),
     /// A chance, such as `normpdf`.
     Chance(&'static str, Vec<Fast>),
 }
@@ -88,6 +89,9 @@ enum Pair {
     Max,
     Mod,
     Root,
+    And,
+    Or,
+    Xor,
 }
 
 impl Quick {
@@ -105,6 +109,7 @@ impl Quick {
                 Node::Neg(a) => Fast::Neg(go(a)?),
                 Node::Bin(op, a, b) => Fast::Bin(*op, go(a)?, go(b)?),
                 Node::Fun(f, a) => Fast::Fun(*f, go(a)?),
+                Node::Compare(c, a, b) => Fast::Compare(*c, go(a)?, go(b)?),
                 Node::Call(name, args) => match (name.as_str(), &args[..]) {
                     ("min" | "max", [first, rest @ ..]) => {
                         let which = if name == "min" { Pair::Min } else { Pair::Max };
@@ -112,6 +117,9 @@ impl Quick {
                     }
                     ("mod", [a, b]) => Fast::Two(Pair::Mod, go(a)?, go(b)?),
                     ("root", [a, b]) => Fast::Two(Pair::Root, go(a)?, go(b)?),
+                    ("and", [a, b]) => Fast::Two(Pair::And, go(a)?, go(b)?),
+                    ("or", [a, b]) => Fast::Two(Pair::Or, go(a)?, go(b)?),
+                    ("xor", [a, b]) => Fast::Two(Pair::Xor, go(a)?, go(b)?),
                     (name, all) => match stats::CHANCES.iter().find(|c| **c == name) {
                         Some(c) => Fast::Chance(c, all.iter().map(|n| ready(n, unknown)).collect::<Result<_, _>>()?),
                         None => return Err(CalcError::Domain("That can't be followed as x changes")),
@@ -128,6 +136,24 @@ impl Quick {
     pub fn at(&self, x: f64) -> f64 { self.node.run(&[x], self.angle) }
 
     pub fn at_all(&self, x: &[f64]) -> f64 { self.node.run(x, self.angle) }
+
+    /// The same with every unknown from number `from` on given its value.
+    pub fn with(&self, from: usize, values: &[f64]) -> Quick {
+        fn put(n: &Fast, from: usize, v: &[f64]) -> Fast {
+            let go = |a: &Fast| Box::new(put(a, from, v));
+            match n {
+                Fast::Of(i) if *i >= from => Fast::Is(v[*i - from]),
+                Fast::Is(_) | Fast::Of(_) => n.clone(),
+                Fast::Neg(a) => Fast::Neg(go(a)),
+                Fast::Fun(f, a) => Fast::Fun(*f, go(a)),
+                Fast::Bin(op, a, b) => Fast::Bin(*op, go(a), go(b)),
+                Fast::Two(p, a, b) => Fast::Two(*p, go(a), go(b)),
+                Fast::Compare(c, a, b) => Fast::Compare(*c, go(a), go(b)),
+                Fast::Chance(c, all) => Fast::Chance(c, all.iter().map(|a| put(a, from, v)).collect()),
+            }
+        }
+        Quick { node: put(&self.node, from, values).settle(self.angle), angle: self.angle }
+    }
 }
 
 impl Fast {
@@ -140,13 +166,14 @@ impl Fast {
             Fast::Neg(a) => Fast::Neg(go(a)),
             Fast::Fun(f, a) => Fast::Fun(f, go(a)),
             Fast::Bin(op, a, b) => Fast::Bin(op, go(a), go(b)),
+            Fast::Compare(c, a, b) => Fast::Compare(c, go(a), go(b)),
             Fast::Two(p, a, b) => Fast::Two(p, go(a), go(b)),
             Fast::Chance(c, all) => Fast::Chance(c, all.into_iter().map(|a| a.settle(angle)).collect()),
             n => return n,
         };
         let fixed = match &n {
             Fast::Neg(a) | Fast::Fun(_, a) => a.is_fixed(),
-            Fast::Bin(_, a, b) | Fast::Two(_, a, b) => a.is_fixed() && b.is_fixed(),
+            Fast::Bin(_, a, b) | Fast::Two(_, a, b) | Fast::Compare(_, a, b) => a.is_fixed() && b.is_fixed(),
             Fast::Chance(_, all) => all.iter().all(Fast::is_fixed),
             _ => false,
         };
@@ -170,6 +197,7 @@ impl Fast {
                 }
             }
             Fast::Fun(f, a) => f.evaluate(a.run(x, angle), angle).unwrap_or(f64::NAN),
+            Fast::Compare(c, a, b) => order(a.run(x, angle), b.run(x, angle)).map_or(f64::NAN, |o| c.holds(o) as u8 as f64),
             Fast::Chance(name, all) => {
                 let mut v = [0.0; 4];
                 if all.len() > 4 {
@@ -182,6 +210,10 @@ impl Fast {
                 let (p, q) = (a.run(x, angle), b.run(x, angle));
                 match which {
                     _ if p.is_nan() || q.is_nan() => f64::NAN,
+                    Pair::And | Pair::Or | Pair::Xor if p.fract() != 0.0 || q.fract() != 0.0 => f64::NAN,
+                    Pair::And => (p as i64 & q as i64) as f64,
+                    Pair::Or => (p as i64 | q as i64) as f64,
+                    Pair::Xor => (p as i64 ^ q as i64) as f64,
                     Pair::Min => p.min(q),
                     Pair::Max => p.max(q),
                     Pair::Mod if q == 0.0 => f64::NAN,
@@ -380,6 +412,8 @@ pub fn differentiate(n: &Node, x: &str, steps: &mut Vec<(&'static str, String)>)
     let one = Node::num(1);
     let (rule, d) = match n {
         Node::Name(_) => return Ok(one),
+        // Flat on both sides of where it changes.
+        Node::Compare(..) => return Ok(Node::num(0)),
         Node::Neg(a) => return Ok(simplify(&Node::Neg(Box::new(differentiate(a, x, steps)?)))),
         Node::Bin(op @ (Op::Add | Op::Sub), a, b) => {
             let (p, q) = (differentiate(a, x, steps)?, differentiate(b, x, steps)?);
@@ -967,7 +1001,7 @@ pub fn solve(names: &Names, a: &Node, b: &Node, x: &str) -> Result<Answer, CalcE
     found.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
     found.truncate(8);
     found.sort_by(f64::total_cmp);
-    done(found.iter().map(|&v| Root::from_pair((v, 0.0))).collect(), note)
+    done(found.iter().map(|&v| found_root(names, &node, x, v)).collect(), note)
 }
 
 /// Where `f` crosses nothing between `a` and `b`, which it is known to do.
@@ -1024,6 +1058,120 @@ fn search(f: &Quick) -> Vec<f64> {
         }
     }
     out
+}
+
+/// Which comes first, counting what differs only by rounding as the same.
+pub fn order(a: f64, b: f64) -> Option<core::cmp::Ordering> {
+    if (a - b).abs() <= 1e-12 * a.abs().max(b.abs()) { Some(core::cmp::Ordering::Equal) } else { a.partial_cmp(&b) }
+}
+
+/// A root that was searched for: as a fraction, if a simple one fits exactly.
+fn found_root(names: &Names, node: &Node, x: &str, v: f64) -> Root {
+    for d in 1..=60i64 {
+        let n = (v * d as f64).round();
+        if (v * d as f64 - n).abs() > 1e-9 || n.abs() > 1e9 {
+            continue;
+        }
+        let r = Rat::ratio(n as i64, d as u64);
+        let there = names.eval(node, &[(x.into(), Value::from(r.clone()))], 0);
+        if there.is_ok_and(|v| v.num.exact().is_some_and(Rat::is_zero)) {
+            return neat(&r);
+        }
+        break;
+    }
+    Root::from_pair((v, 0.0))
+}
+
+/// Where a question about `x` is answered yes: `-2 < x < 2`.
+pub fn when_true(names: &Names, node: &Node, x: &str) -> Result<Answer, CalcError> {
+    // It can only change where two sides meet, or where something has no answer.
+    fn edges(n: &Node, x: &str, out: &mut Vec<Node>) {
+        match n {
+            Node::Compare(_, a, b) => out.push(bin(Op::Sub, (**a).clone(), (**b).clone())),
+            Node::Bin(Op::Div, _, b) if b.has(x) => out.push((**b).clone()),
+            Node::Fun(Func::Sqrt | Func::Ln | Func::Log | Func::Log2 | Func::Reciprocal, a) => out.push((**a).clone()),
+            Node::Fun(Func::Asin | Func::Acos, a) => out.extend([1, -1].map(|k| bin(Op::Sub, (**a).clone(), Node::num(k)))),
+            _ => {}
+        }
+        n.parts().iter().for_each(|p| edges(p, x, out));
+    }
+    let node = expand(names, node, x, 0)?;
+    let mut sides = Vec::new();
+    edges(&node, x, &mut sides);
+    let mut at: Vec<Root> = Vec::new();
+    let mut searched = false;
+    for s in sides.iter().filter(|s| s.has(x)) {
+        match coefficients(s, x) {
+            Some(p) if p.len() > 1 => at.extend(poly_roots(&p)?.0.into_iter().filter(Root::is_real)),
+            Some(_) => {}
+            None => {
+                searched = true;
+                at.extend(search(&Quick::new(names, s, x, names.angle)?).into_iter().map(|v| found_root(names, s, x, v)));
+            }
+        }
+    }
+    at.sort_by(|a, b| a.re.total_cmp(&b.re));
+    // The one with the shorter name stays: 1/3, not 0.333333333333.
+    at.dedup_by(|b, a| {
+        let same = (a.re - b.re).abs() <= 1e-9 * a.re.abs().max(1.0);
+        if same && b.text.len() < a.text.len() {
+            a.text.clone_from(&b.text);
+        }
+        same
+    });
+    if at.len() > 12 {
+        return Err(CalcError::Domain("It changes too often to list: F2 draws it"));
+    }
+    let q = Quick::new(names, &node, x, names.angle)?;
+    let yes = |v: f64| q.at(v) > 0.0;
+    if at.is_empty() {
+        return Ok(Answer::Words(String::from(if yes(0.37) { "Always true" } else { "Never true" })));
+    }
+    let n = at.len();
+    let inside = |i: usize| match i {
+        0 => at[0].re - at[0].re.abs().max(1.0),
+        i if i == n => at[n - 1].re + at[n - 1].re.abs().max(1.0),
+        i => (at[i - 1].re + at[i].re) / 2.0,
+    };
+    // Between and on the edges, in turn: open, point, open, point, open.
+    let so: Vec<bool> = (0..=2 * n).map(|k| yes(if k % 2 == 0 { inside(k / 2) } else { at[k / 2].re })).collect();
+    let mut out: Vec<String> = Vec::new();
+    let name = |k: usize| at[k / 2].text.as_str();
+    // All but a point or two reads better the other way.
+    let gaps: Vec<usize> = (0..=2 * n).filter(|&k| !so[k]).collect();
+    if gaps.is_empty() {
+        return Ok(Answer::Words("Always true".into()));
+    }
+    if gaps.iter().all(|k| k % 2 == 1) {
+        return Ok(Answer::Words(gaps.iter().map(|&k| format!("{x} <> {}", name(k))).collect::<Vec<_>>().join(" and ")));
+    }
+    let mut k = 0;
+    while k <= 2 * n {
+        if !so[k] {
+            k += 1;
+            continue;
+        }
+        let from = k;
+        while k < 2 * n && so[k + 1] {
+            k += 1;
+        }
+        // An odd end is a point, and belongs to it.
+        let low = (from > 0).then(|| if from % 2 == 1 { (name(from), "<=") } else { (name(from - 1), "<") });
+        let high = (k < 2 * n).then(|| if k % 2 == 1 { ("<=", name(k)) } else { ("<", name(k + 1)) });
+        out.push(match (low, high) {
+            _ if from == k && k % 2 == 1 => format!("{x} = {}", name(k)),
+            (Some((a, s)), Some((t, b))) => format!("{a} {s} {x} {t} {b}"),
+            (Some((a, s)), None) => format!("{x} {} {a}", if s == "<" { ">" } else { ">=" }),
+            (None, Some((t, b))) => format!("{x} {t} {b}"),
+            (None, None) => "Always true".into(),
+        });
+        k += 1;
+    }
+    if out.is_empty() {
+        return Ok(Answer::Words("Never true".into()));
+    }
+    let text = out.join(" or ");
+    Ok(Answer::Words(if searched && n > 6 { format!("{text}, and maybe more") } else { text }))
 }
 
 /// The lowest point of `f` between `a` and `b`, by golden section.

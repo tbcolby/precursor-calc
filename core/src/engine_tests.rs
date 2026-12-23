@@ -293,7 +293,7 @@ fn primes_and_factors() {
 #[test]
 fn nonsense_never_crashes() {
     const BITS: &[&str] = &[
-        "mean(", "sd(", "rand(", "randint(", "normcdf(", "binompdf(", "ttest(", "tint(", "chitest(", "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
+        "<", ">=", "==", "<>", "mean(", "sd(", "rand(", "randint(", "normcdf(", "binompdf(", "ttest(", "tint(", "chitest(", "i", "(-8)", "conj(", "arg(", "[1,2;3,4]", "[", "]", ";", "det(", "inv(", "eig(", "rref(", "dot(", "a=", "a", "1", "0", "9", ".", "e", "x", "y", "(", ")", "+", "-", "*", "/", "^", "%", "!", ",", "=", " ", "sin(", "sqrt(", "diff(", "int(", "solve(", "sum(", "k", "in", "to", "cm", "ft", "f",
         "c", "ans", "pi", "1e300", "0x", "gcd(", "ncr(", "of", "log2", "root(", "mod(", "ln(", "f(x)=",
     ];
     let mut dice = Dice(5);
@@ -477,5 +477,36 @@ fn statistics() {
         ("randint(3,3,4)", "[3, 3, 3, 3]"),
         ("solve(normcdf(x)=0.9,x)", "1.28155156554"),
         ("normcdf(i)", "! That needs plain numbers"),
+    ]);
+}
+
+// ---- 0.8: questions ----
+
+#[test]
+fn questions() {
+    table(&[
+        ("3<5", "true"),
+        ("1/3==0.333333", "false"),
+        ("1<2<3", "true"),
+        ("3 ft < 1 m", "true"),
+        ("3 ft < 1 kg", "! Those don't measure the same thing"),
+        ("(3<5)+1", "2"),
+        ("x^2<4", "-2 < x < 2"),
+        ("x^2>=4", "x <= -2 or x >= 2"),
+        ("x^2>0", "x <> 0"),
+        ("x^2<=0", "x = 0"),
+        ("x^2<0", "Never true"),
+        ("x^2+1>0", "Always true"),
+        ("1/x<2", "x < 0 or x > 1/2"),
+        ("x^2<2", "-sqrt(2) < x < sqrt(2)"),
+        ("(x-1)(x-2)(x-3)<0", "x < 1 or 2 < x < 3"),
+        ("1<2x+1<=7", "0 < x <= 3"),
+        ("or(x<1,x>4)", "x < 1 or x > 4"),
+        ("sqrt(x)<3", "0 <= x < 9"),
+        ("ln(x)<0", "0 < x < 1"),
+        ("abs(x-3)<=2", "1 <= x <= 5"),
+        ("x+y<3", "! F2 draws where that is so"),
+        ("i<2", "! Only plain numbers have an order"),
+        ("diff((x<0)*x^2,-3)", "-6"),
     ]);
 }

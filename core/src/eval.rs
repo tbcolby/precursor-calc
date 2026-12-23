@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::big::{Nat, Rat};
 use crate::calculus;
 use crate::complex;
-use crate::expr::{self, Known, Line, Node, Target};
+use crate::expr::{self, Compare, Known, Line, Node, Target};
 use crate::format::{format_decimal, format_number};
 use crate::grid::{Grid, Steps};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
@@ -388,6 +388,16 @@ impl Names {
     /// Work a line out without changing anything.
     pub fn answer(&self, input: &str) -> Result<Answer, CalcError> {
         match self.parse(input)? {
+            Line::Sum(node) if node.is_question() => {
+                let mut names = Vec::new();
+                node.names(&mut names);
+                names.retain(|n| self.known(n) == Known::No);
+                match &names[..] {
+                    [] => Ok(Answer::Words(String::from(if self.value(&node)?.num.size() != 0.0 { "true" } else { "false" }))),
+                    [x] => calculus::when_true(self, &node, x),
+                    _ => Err(CalcError::Domain("F2 draws where that is so")),
+                }
+            }
             Line::Sum(node) => self.sum(&node),
             Line::Convert(node, Target::Base(b)) => {
                 let v = self.value(&node)?;
@@ -599,6 +609,24 @@ impl Names {
                 Ok(Value::from_num(Num::Grid(Box::new(Grid::new(*rows, cells.len() / rows, cells)?))))
             }
             Node::Equal(..) => Err(CalcError::Syntax),
+            Node::Compare(c, a, b) => {
+                let (a, b) = (go(a)?, go(b)?);
+                if a.dim != b.dim {
+                    return Err(CalcError::Domain("Those don't measure the same thing"));
+                }
+                let order = match (&a.num, &b.num) {
+                    (Num::Exact(x), Num::Exact(y)) => x.compare(y),
+                    (x, y) if matches!(c, Compare::Same | Compare::Differ) && x == y => core::cmp::Ordering::Equal,
+                    (Num::Grid(_) | Num::Complex(_), _) | (_, Num::Grid(_) | Num::Complex(_)) => {
+                        if !matches!(c, Compare::Same | Compare::Differ) {
+                            return Err(CalcError::Domain("Only plain numbers have an order"));
+                        }
+                        core::cmp::Ordering::Less
+                    }
+                    (x, y) => crate::calculus::order(x.to_f64(), y.to_f64()).ok_or(CalcError::Overflow)?,
+                };
+                Ok(Value::from(Rat::from(c.holds(order) as i64)))
+            }
             Node::Call(name, args) => self.call(name, args, local, depth),
         }
     }

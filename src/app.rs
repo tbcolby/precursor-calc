@@ -14,6 +14,8 @@ const KEY: &str = "state";
 const DAMAGED: &str = "state.damaged";
 /// What changed is saved after one to two of these without a key.
 pub const PAUSE_MS: usize = 2_500;
+/// How long a moving curve stands still.
+pub const PLAY_MS: usize = 160;
 
 pub struct App {
     screen: Screen,
@@ -82,6 +84,10 @@ impl App {
 
     /// Save once a whole tick has gone by without a key. True if that left something to say.
     pub fn tick(&mut self) -> bool {
+        if self.calc.playing() {
+            self.calc.play();
+            return true;
+        }
         if core::mem::take(&mut self.busy) {
             return false;
         }
@@ -117,6 +123,7 @@ impl App {
         let action = self.calc.on_key(key);
         self.busy = true;
         if let Some(p) = &self.pump {
+            p.set_interval(if self.calc.playing() { PLAY_MS } else { PAUSE_MS });
             p.run();
         }
         if self.calc.take_overwrite_request() && self.read_only {
@@ -131,6 +138,8 @@ impl App {
         self.screen.refresh_size();
         self.draw();
     }
+
+    pub fn playing(&self) -> bool { self.calc.playing() }
 
     pub fn draw(&self) { crate::ui::draw(&self.screen, &self.calc, &self.status); }
 }

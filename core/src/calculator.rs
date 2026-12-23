@@ -13,7 +13,7 @@ use crate::big::{pi_digits, Rat};
 use crate::bits::Bits;
 use crate::eval::{factors, Answer, Names, Num, Value};
 use crate::functions::{AngleMode, CalcError, Func, NumberBase, Op};
-use crate::graph::{can_plot, Graph};
+use crate::graph::{can_plot, Graph, Slider};
 use crate::grid::Sheet;
 use crate::stats::Data;
 use crate::menu::{MenuAction, MenuId};
@@ -134,6 +134,9 @@ pub struct Saved {
     /// `r=4` and `f(x)=x^2`, oldest first.
     pub names: Vec<String>,
     pub graphs: Vec<String>,
+    /// Where the letters in them were turned to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sliders: Vec<(String, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +157,8 @@ pub struct Calculator {
     /// The last answer, the angle mode, and every name.
     names: Names,
     graphs: Vec<String>,
+    /// Where the letters in them were turned to.
+    sliders: Vec<Slider>,
     view: View,
     /// What the last line came to, when that is more than a number.
     last: Option<Answer>,
@@ -181,6 +186,7 @@ impl Calculator {
             base: NumberBase::Decimal,
             names: Names::default(),
             graphs: Vec::new(),
+            sliders: Vec::new(),
             view: View::Sums,
             last: None,
             input: String::new(),
@@ -243,6 +249,16 @@ impl Calculator {
         }
         let v = &self.names.ans;
         (v.text(self.base), Self::aside(v))
+    }
+
+    /// Whether something moves without a key.
+    pub fn playing(&self) -> bool { matches!(&self.view, View::Graph(g) if g.playing()) }
+
+    /// The next moment of what moves.
+    pub fn play(&mut self) {
+        if let View::Graph(g) = &mut self.view {
+            g.tick();
+        }
     }
 
     /// Where the dice start: from the device's own source of chance.
@@ -310,7 +326,7 @@ impl Calculator {
         if !can_plot(&self.names, &text) {
             return "";
         }
-        if text.contains('=') { "Enter solves it, F2 draws it" } else { "F2 draws it" }
+        if text.contains('=') && !text.contains('y') && !text.starts_with("r=") { "Enter solves it, F2 draws it" } else { "F2 draws it" }
     }
 
     /// Every sum on the tape, oldest first.
@@ -390,6 +406,10 @@ impl Calculator {
                 View::Graph(g) => g.lines(),
                 _ => self.graphs.clone(),
             },
+            sliders: match &self.view {
+                View::Graph(g) => g.sliders().iter().map(|s| (s.name.clone(), s.value)).collect(),
+                _ => self.sliders.iter().map(|s| (s.name.clone(), s.value)).collect(),
+            },
         }
     }
 
@@ -418,6 +438,7 @@ impl Calculator {
             }
         }
         self.graphs = s.graphs;
+        self.sliders = s.sliders.into_iter().filter(|s| s.1.is_finite()).take(12).map(|(name, value)| Slider { name, value }).collect();
         self.base = NumberBase::from_u8(s.number_base);
         self.memory = s.memory.map(clean);
         let ans = clean(s.ans);
@@ -813,9 +834,9 @@ impl Calculator {
         }
         let first = lines.len().saturating_sub(crate::graph::MOST);
         lines.drain(..first);
-        let made = Graph::new(&self.names, &lines).or_else(|e| match lines.last() {
+        let made = Graph::new(&self.names, &lines, &self.sliders).or_else(|e| match lines.last() {
             // An old curve may use a name that is gone. The new one can stand alone.
-            Some(l) if lines.len() > 1 => Graph::new(&self.names, core::slice::from_ref(l)),
+            Some(l) if lines.len() > 1 => Graph::new(&self.names, core::slice::from_ref(l), &self.sliders),
             _ => Err(e),
         });
         match made {
@@ -1013,6 +1034,7 @@ impl Calculator {
             View::Graph(g) => match key {
                 _ if close || key == Key::F(2) => {
                     self.graphs = g.lines();
+                    self.sliders = g.sliders().to_vec();
                     self.view = View::Sums;
                 }
                 Key::Left if g.table => {}
@@ -1025,6 +1047,22 @@ impl Calculator {
                 Key::Char('.') => g.go(1),
                 Key::Up => g.next_curve(-1),
                 Key::Down => g.next_curve(1),
+                Key::Enter => g.next_slider(),
+                Key::Char('[' | '<' | '(') => g.slide(-1.0),
+                Key::Char(']' | '>' | ')') => g.slide(1.0),
+                Key::Char('k' | 'K') => {
+                    let all: Vec<String> = g.sliders().iter().map(|s| format!("{}={}", s.name, crate::format::format_exact(s.value))).collect();
+                    if all.is_empty() {
+                        g.slide(0.0);
+                    } else {
+                        // The letters are worth that from now on, and the curve stays.
+                        all.iter().for_each(|l| drop(self.names.enter(l)));
+                        self.graphs = g.lines();
+                        self.sliders.clear();
+                        self.view = View::Sums;
+                        self.error = Some(format!("Kept {}", all.join(", ")));
+                    }
+                }
                 Key::Char(c) => match c.to_ascii_lowercase() {
                     '+' | '=' | 'i' => g.zoom(0.5),
                     '-' | 'o' => g.zoom(2.0),
@@ -1034,6 +1072,8 @@ impl Calculator {
                     'x' => g.to_crossing(),
                     'a' => g.mark_area(),
                     's' => g.slope(),
+                    'q' => g.square(),
+                    'p' => g.toggle_play(),
                     't' => g.table = !g.table,
                     'd' => {
                         if !g.remove() {
@@ -1251,6 +1291,6 @@ fn operand(v: f64) -> String {
 fn is_expression_char(c: char) -> bool {
     c.is_ascii_digit()
         || c.is_ascii_lowercase()
-        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π' | '=' | ',' | ';' | ' ')
+        || matches!(c, '.' | '(' | ')' | '[' | ']' | '!' | 'π' | '=' | ',' | ';' | '<' | '>' | ' ')
         || Op::from_char(c).is_some()
 }

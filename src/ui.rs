@@ -180,12 +180,17 @@ fn draw_tape(screen: &Screen, calc: &Calculator, top: isize, floor: isize) {
 fn draw_graph(screen: &Screen, g: &Graph) {
     let w = screen.size().x;
     let top = screen.header(&g.title());
-    let bottom = screen.footer(if g.table { "↑↓ move  T graph  F4 back" } else { "←→ ↑↓ + -  R root  M peak  X meet  A area  S slope  T table" });
+    let bottom = screen.footer(match (g.table, g.sliders().is_empty(), g.curves()[g.on()].is_height()) {
+        (true, ..) => "↑↓ move  T graph  F4 back",
+        (_, false, _) => "[ ] turn it  Enter next letter  P play  K keep  F4",
+        (_, _, true) => "←→ ↑↓ + -  R root  M peak  X meet  A area  S slope  T table",
+        _ => "←→ walk  ↑↓ other side  + -  S slope  Q round  F4",
+    });
     let (small, regular) = (screen.line_height(GlyphStyle::Small), screen.line_height(GlyphStyle::Regular));
     let floor = bottom - regular - small - 6;
     let whole = |y: isize, style, text: &str| screen.text_in(Point::new(MARGIN, y), Point::new(w - MARGIN, y + screen.line_height(style)), style, text);
     whole(floor + 3, GlyphStyle::Bold, &g.place());
-    whole(floor + 3 + regular, GlyphStyle::Small, g.said());
+    whole(floor + 3 + regular, GlyphStyle::Small, &g.said());
     if g.table {
         return draw_table(screen, g, top + 6, floor);
     }
@@ -241,7 +246,7 @@ fn draw_graph(screen: &Screen, g: &Graph) {
         Area::Between(a, b, _) => Some((a, b)),
     };
     let ys = &g.curves()[g.on()].ys;
-    if let Some((a, b)) = shade {
+    if let Some((a, b)) = shade.filter(|_| !ys.is_empty()) {
         let (a, b) = (px(a.min(b)).max(left), px(a.max(b)).min(right));
         for x in a..=b {
             let y = ys[(x - left) as usize];
@@ -251,7 +256,47 @@ fn draw_graph(screen: &Screen, g: &Graph) {
             }
         }
     }
+    let inside = |x: isize, y: isize| x >= left && x <= right && y > top && y < floor;
+    let cell = calc_core::graph::CELL as isize;
     for (n, c) in g.curves().iter().enumerate() {
+        // Shade: dots, each region with a pattern of its own so that where they overlap is darker.
+        let cols = COLUMNS / calc_core::graph::CELL + 1;
+        for (i, _) in c.inside.iter().enumerate().filter(|(_, v)| **v) {
+            let (col, row) = ((i % cols) as isize, (i / cols) as isize);
+            let on = match n {
+                0 => (col + row) % 2 == 0,
+                1 => (col + row) % 2 == 1,
+                _ => col % 2 == 0,
+            };
+            let (x, y) = (left + col * cell, top + row * high / (c.inside.len() / cols - 1).max(1) as isize);
+            if on && inside(x, y) {
+                rects.push((Point::new(x, y), Point::new(x + (n == 2) as isize, y)));
+            }
+        }
+        let heavy = (n == g.on()) as isize;
+        let mut stroke = |(ax, ay): (isize, isize), (bx, by): (isize, isize), skip: &dyn Fn(isize) -> bool| {
+            let k = (bx - ax).abs().max((by - ay).abs()).max(1);
+            if k > 2000 {
+                return;
+            }
+            // Runs of dots in one row or column go out as one.
+            for i in 0..=k {
+                let (x, y) = (ax + (bx - ax) * i / k, ay + (by - ay) * i / k);
+                if inside(x, y) && !skip(x + y) {
+                    rects.push((Point::new(x, y), Point::new((x + heavy).min(right), (y + heavy).min(floor - 1))));
+                }
+            }
+        };
+        for p in &c.pieces {
+            stroke((px(p[0]), py(p[1])), (px(p[2]), py(p[3])), &|k| c.is_open() && k.rem_euclid(8) > 4);
+        }
+        for p in c.path.windows(2) {
+            let ok = |v: (f64, f64)| v.0.is_finite() && v.1.is_finite();
+            // A leap right across is a pole.
+            if ok(p[0]) && ok(p[1]) && (p[0].0 - p[1].0).abs() < (win.right - win.left) && (p[0].1 - p[1].1).abs() < (win.high - win.low) {
+                stroke((px(p[0].0), py(p[0].1)), (px(p[1].0), py(p[1].1)), &|_| false);
+            }
+        }
         let mut last: Option<(f64, isize)> = None;
         for (i, &y) in c.ys.iter().enumerate() {
             if !y.is_finite() {
@@ -294,11 +339,11 @@ fn draw_table(screen: &Screen, g: &Graph, top: isize, floor: isize) {
     let w = screen.size().x;
     let regular = screen.line_height(GlyphStyle::Regular) + 5;
     let n = ((floor - top) / regular - 1).max(3) as usize;
-    let wide = (w - 2 * MARGIN) / (g.curves().len() as isize + 1);
+    let heads = g.heads();
+    let wide = (w - 2 * MARGIN) / heads.len() as isize;
     let cell = |i: usize, y: isize, style, text: &str| screen.text_right(Point::new(MARGIN + wide * (i as isize + 1) - 4, y), (wide - 6) as u16, style, text);
-    cell(0, top, GlyphStyle::Bold, "x");
-    for (i, c) in g.curves().iter().enumerate() {
-        cell(i + 1, top, GlyphStyle::Bold, &calc_core::format::ellipsize(&c.text, (wide / 9) as usize));
+    for (i, text) in heads.iter().enumerate() {
+        cell(i, top, GlyphStyle::Bold, &calc_core::format::ellipsize(text, (wide / 9) as usize));
     }
     screen.line(Point::new(MARGIN, top + regular - 3), Point::new(w - MARGIN, top + regular - 3));
     for (i, row) in g.rows(n).iter().enumerate() {
